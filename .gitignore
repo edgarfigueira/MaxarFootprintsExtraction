@@ -4,11 +4,12 @@ __pycache__/
 venv/
 env/
 
-# Generated geospatial data & job outputs
+# Generated geospatial data, tile cache & job outputs
 MaxarFootprints/
 geojson_merged/
 shapefile_conversion/
 outputs/
+cache/
 *.geojson
 *.gpkg
 *.shp

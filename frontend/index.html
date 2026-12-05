@@ -1,12 +1,18 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="pt">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Maxar Footprints Extraction — GIS Pipeline</title>
+  <title>Maxar Footprints Extraction — GIS Studio</title>
+  <link rel="icon" href="/favicon.ico" type="image/svg+xml" />
   <link
     rel="stylesheet"
     href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    crossorigin=""
+  />
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/@geoman-io/leaflet-geoman-free@2.17.0/dist/leaflet-geoman.css"
     crossorigin=""
   />
   <link rel="stylesheet" href="/styles.css" />
@@ -18,44 +24,139 @@
         <div class="brand-icon">◈</div>
         <div>
           <h1>Maxar Footprints</h1>
-          <p>Global ML Building Extraction</p>
+          <p>Global ML Building Extraction • v2.1</p>
         </div>
       </header>
 
-      <section class="panel">
-        <label for="country-search">Country / Region</label>
+      <!-- Mode Switcher -->
+      <div class="segmented-control" role="tablist">
+        <button id="tab-aoi" class="seg-btn active" data-mode="aoi">
+          Área (AOI)
+        </button>
+        <button id="tab-country" class="seg-btn" data-mode="country">
+          País Inteiro
+        </button>
+      </div>
+
+      <!-- AOI Mode Panel -->
+      <section id="panel-aoi" class="panel">
+        <label for="place-search">1. Pesquisar Local (Nominatim / OSM)</label>
+        <div class="input-row">
+          <input
+            id="place-search"
+            type="text"
+            placeholder="Ex: Coimbra, Freguesia de Benfica, Porto..."
+            autocomplete="off"
+          />
+          <button id="place-search-btn" class="btn-secondary" type="button">
+            Buscar
+          </button>
+        </div>
+        <div id="geocode-results" class="geocode-results hidden"></div>
+
+        <label class="mt">2. Desenhar no Mapa</label>
+        <div class="tool-row">
+          <button id="draw-rect-btn" class="btn-tool" type="button">
+            ▭ Retângulo
+          </button>
+          <button id="draw-poly-btn" class="btn-tool" type="button">
+            ⬠ Polígono
+          </button>
+          <button id="clear-aoi-btn" class="btn-tool btn-danger-ghost" type="button">
+            ✕ Limpar
+          </button>
+        </div>
+
+        <label class="mt" for="aoi-file-input">3. Ou Carregar Ficheiro Limite</label>
+        <label class="file-drop" for="aoi-file-input">
+          <span id="aoi-file-label">Selecionar .geojson, .gpkg, .kml ou .zip</span>
+          <input
+            id="aoi-file-input"
+            type="file"
+            accept=".geojson,.json,.gpkg,.kml,.zip"
+            hidden
+          />
+        </label>
+
+        <div id="aoi-active-box" class="aoi-active hidden">
+          <span id="aoi-summary-text">AOI ativa</span>
+        </div>
+
+        <label for="clip-mode" class="mt">Modo de Recorte Espacial</label>
+        <select id="clip-mode">
+          <option value="clip" selected>Recorte exato pelo polígono (Clip)</option>
+          <option value="intersects">Edifícios inteiros que tocam a AOI</option>
+          <option value="centroid">Apenas edifícios com centroide na AOI</option>
+        </select>
+      </section>
+
+      <!-- Country Mode Panel -->
+      <section id="panel-country" class="panel hidden">
+        <label for="country-search">País / Região</label>
         <input
           id="country-search"
           type="text"
-          placeholder="Search country (e.g. Portugal)..."
+          placeholder="Pesquisar país (ex: Portugal)..."
           autocomplete="off"
         />
-        <select id="country-select" size="6"></select>
-        <div id="tile-info" class="hint">Loading available regions...</div>
-      </section>
+        <select id="country-select" size="5"></select>
+        <div id="country-info" class="hint">A carregar regiões disponíveis...</div>
 
-      <section class="panel">
-        <label for="format-select">Export Format</label>
-        <select id="format-select">
-          <option value="gpkg" selected>GeoPackage (.gpkg) — Recommended</option>
-          <option value="geojson">GeoJSON (.geojson)</option>
-          <option value="shp">ESRI Shapefile (.zip)</option>
-        </select>
-
-        <label for="max-tiles" class="mt">Max Tiles (optional, for quick preview)</label>
+        <label for="max-tiles" class="mt">Limite de Tiles (opcional)</label>
         <input
           id="max-tiles"
           type="number"
           min="1"
-          placeholder="Leave empty for all tiles"
+          placeholder="Vazio = todos os tiles"
           value="2"
         />
-
-        <button id="start-btn" class="btn-primary" disabled>
-          Start Extraction
-        </button>
       </section>
 
+      <!-- QuadKey Estimate Panel -->
+      <section id="quadkey-panel" class="panel hidden">
+        <div class="panel-row-between">
+          <label>Grelha QuadKey</label>
+          <label class="checkbox-inline">
+            <input id="toggle-quadkeys" type="checkbox" checked />
+            <span>Mostrar no mapa</span>
+          </label>
+        </div>
+        <div id="quadkey-summary" class="estimate-card">
+          Seleciona uma área para calcular os tiles.
+        </div>
+      </section>
+
+      <!-- Export & Cache Panel -->
+      <section class="panel">
+        <label for="format-select">Formato de Exportação</label>
+        <select id="format-select">
+          <option value="gpkg" selected>GeoPackage (.gpkg) — Recomendado</option>
+          <option value="geojson">GeoJSON (.geojson)</option>
+          <option value="shp">ESRI Shapefile (.zip)</option>
+        </select>
+
+        <div class="cache-row mt">
+          <label class="checkbox-inline">
+            <input id="use-cache" type="checkbox" checked />
+            <span>Cache local de tiles</span>
+          </label>
+          <button id="clear-cache-btn" class="btn-link" type="button">
+            Limpar cache
+          </button>
+        </div>
+        <div id="cache-stats" class="hint">Cache: a verificar...</div>
+
+        <div class="action-row mt">
+          <button id="start-btn" class="btn-primary" disabled>
+            Iniciar Extração
+          </button>
+          <button id="cancel-btn" class="btn-cancel hidden" type="button">
+            Cancelar
+          </button>
+        </div>
+      </section>
+
+      <!-- Status & Logs Panel -->
       <section id="status-panel" class="panel hidden">
         <div class="status-header">
           <span id="status-badge" class="badge">Queued</span>
@@ -69,7 +170,7 @@
         <div id="result-actions" class="result-actions hidden">
           <div id="result-stats" class="stats"></div>
           <a id="download-btn" class="btn-download" href="#" download>
-            Download Dataset
+            Descarregar Dataset
           </a>
         </div>
       </section>
@@ -77,14 +178,38 @@
 
     <main class="map-container">
       <div id="map"></div>
-      <div class="map-overlay">
-        <button id="basemap-toggle" class="btn-ghost">Switch to Satellite</button>
+
+      <div class="map-overlay-top">
+        <div class="basemap-group">
+          <button class="btn-chip active" data-basemap="dark">Escuro</button>
+          <button class="btn-chip" data-basemap="satellite">Satélite</button>
+          <button class="btn-chip" data-basemap="osm">OSM</button>
+        </div>
+      </div>
+
+      <div class="map-legend">
+        <div class="legend-item">
+          <span class="swatch swatch-aoi"></span> AOI
+        </div>
+        <div class="legend-item">
+          <span class="swatch swatch-qk"></span> QuadKey (remoto)
+        </div>
+        <div class="legend-item">
+          <span class="swatch swatch-qk-cached"></span> QuadKey (cache)
+        </div>
+        <div class="legend-item">
+          <span class="swatch swatch-bldg"></span> Edifícios
+        </div>
       </div>
     </main>
   </div>
 
   <script
     src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    crossorigin=""
+  ></script>
+  <script
+    src="https://unpkg.com/@geoman-io/leaflet-geoman-free@2.17.0/dist/leaflet-geoman.min.js"
     crossorigin=""
   ></script>
   <script src="/app.js"></script>
