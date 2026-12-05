@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Maxar Footprints Extraction — GIS Pipeline</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    crossorigin=""
+  />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <header class="brand">
+        <div class="brand-icon">◈</div>
+        <div>
+          <h1>Maxar Footprints</h1>
+          <p>Global ML Building Extraction</p>
+        </div>
+      </header>
+
+      <section class="panel">
+        <label for="country-search">Country / Region</label>
+        <input
+          id="country-search"
+          type="text"
+          placeholder="Search country (e.g. Portugal)..."
+          autocomplete="off"
+        />
+        <select id="country-select" size="6"></select>
+        <div id="tile-info" class="hint">Loading available regions...</div>
+      </section>
+
+      <section class="panel">
+        <label for="format-select">Export Format</label>
+        <select id="format-select">
+          <option value="gpkg" selected>GeoPackage (.gpkg) — Recommended</option>
+          <option value="geojson">GeoJSON (.geojson)</option>
+          <option value="shp">ESRI Shapefile (.zip)</option>
+        </select>
+
+        <label for="max-tiles" class="mt">Max Tiles (optional, for quick preview)</label>
+        <input
+          id="max-tiles"
+          type="number"
+          min="1"
+          placeholder="Leave empty for all tiles"
+          value="2"
+        />
+
+        <button id="start-btn" class="btn-primary" disabled>
+          Start Extraction
+        </button>
+      </section>
+
+      <section id="status-panel" class="panel hidden">
+        <div class="status-header">
+          <span id="status-badge" class="badge">Queued</span>
+          <span id="status-pct">0%</span>
+        </div>
+        <div class="progress-track">
+          <div id="progress-bar" class="progress-fill"></div>
+        </div>
+        <div id="log-box" class="log-box"></div>
+
+        <div id="result-actions" class="result-actions hidden">
+          <div id="result-stats" class="stats"></div>
+          <a id="download-btn" class="btn-download" href="#" download>
+            Download Dataset
+          </a>
+        </div>
+      </section>
+    </aside>
+
+    <main class="map-container">
+      <div id="map"></div>
+      <div class="map-overlay">
+        <button id="basemap-toggle" class="btn-ghost">Switch to Satellite</button>
+      </div>
+    </main>
+  </div>
+
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    crossorigin=""
+  ></script>
+  <script src="/app.js"></script>
+</body>
+</html>

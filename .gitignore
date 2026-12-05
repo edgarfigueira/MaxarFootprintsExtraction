@@ -1,0 +1,18 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# Generated geospatial data & job outputs
+MaxarFootprints/
+geojson_merged/
+shapefile_conversion/
+outputs/
+*.geojson
+*.gpkg
+*.shp
+*.shx
+*.dbf
+*.prj
+*.cpg

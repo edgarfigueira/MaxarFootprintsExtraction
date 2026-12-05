@@ -1,33 +1,33 @@
 # MaxarFootprintsExtraction
-Code repository for GIS-based python scripts
 
-# Extraction of Buildings Footprints
-1 - This repository was created to help in acquiring data from Maxar Sattelite Imagery.
+Web application and GIS pipeline for extracting, merging, and exporting building footprints from Microsoft's [GlobalMLBuildingFootprints](https://github.com/microsoft/GlobalMLBuildingFootprints) dataset (derived from Maxar satellite imagery).
 
-2 - The main project is located here: https://blog.maxar.com/earth-intelligence/2018/gis-ready-building-footprint-shapefiles-for-accelerated-analysis
-And you can search for the Microsoft official GitHub repository at this link: https://github.com/microsoft/GlobalMLBuildingFootprints
+## Features
+- **Interactive Web UI** with a dark/satellite Leaflet.js map to preview extracted building footprints.
+- **Searchable Country Selector** showing all available regions and tile counts directly from Microsoft's dataset index.
+- **Multiple Export Formats**: GeoPackage (`.gpkg`, recommended), GeoJSON (`.geojson`), and ESRI Shapefile (`.zip`).
+- **Live Progress & Logs** with optional tile limits for fast previews.
 
-# Py Codes (What they have that others don't?)
-The py codes are numbered sequentially, and they provide a programmatic solution for the extraction and geoprocessing of building footprints.
-Sometimes, geospatial datasets can be very large and complex. Given that fact, programming approaches are very common to achieve the desired data.
-the codes in this repository are made to extract, process, and convert shapefiles (polygons in this case).
+## Quick Start
 
+1. **Install dependencies** (Python 3.10+ recommended):
+   ```bash
+   pip install -r requirements.txt
+   ```
 
-# How to
-1 - First, you should place these codes within the folder to where you want to extract your beautiful footprints;
+2. **Start the application**:
+   ```bash
+   uvicorn backend.main:app --reload --port 8000
+   ```
 
-2 - At 0_CreateDirs.py you should redifine the path to the 'base_folder' (Which should be the folder where you pasted the codes);
+3. **Open in your browser**:
+   Navigate to `http://localhost:8000`.
 
-3 - At 1st_csv_zip_To_Geojson.py I recommend changing the 'location' variable according with the desired country;
+## Project Structure
+- `backend/extractor.py` — Core geospatial pipeline (download, convert, merge, export).
+- `backend/main.py` — FastAPI server and job management endpoints.
+- `frontend/` — Interactive Leaflet.js web interface (`index.html`, `styles.css`, `app.js`).
+- `0_CreateDirs.py` .. `3rd_ConversionGeojsonToShapefile.py` — Original step-by-step scripts kept for reference.
 
-4 - At the 2nd_mergeGeojsonDataset_ToOnlyfile.py the 'input_folder' and 'output_file' directories should be replaced as you pretend;
-
-5 - Last but not least, the 3rd_ConversionGeojsonToShapefile.py file is using ogr2ogr (see documentation here: https://gdal.org/programs/ogr2ogr.html)
-This approach allows to convert the data from GeoJson into shapefile with ease.
-
-
-# Next steps
-I think the whole code could be stored at a single .py file. For development, I find this step-by-step approach a great way to fix issues before merging all files.
-
-If something pops-up, find me at edgarjunceiro@gmail.com
-
+## Contact
+If something pops up, reach out at `edgarjunceiro@gmail.com`.
