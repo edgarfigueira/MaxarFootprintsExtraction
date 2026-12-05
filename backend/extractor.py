@@ -16,7 +16,7 @@ from shapely.geometry import shape
 logger = logging.getLogger(__name__)
 
 DATASET_LINKS_URL = (
-    "https://minedbuildings.blob.core.windows.net/global-buildings/dataset-links.csv"
+    "https://minedbuildings.z5.web.core.windows.net/global-buildings/dataset-links.csv"
 )
 
 OutputFormat = Literal["geojson", "gpkg", "shp"]
