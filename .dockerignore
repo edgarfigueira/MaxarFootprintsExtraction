@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.git/
+outputs/
+cache/
+MaxarFootprints/
+geojson_merged/
+shapefile_conversion/
