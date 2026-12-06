@@ -1,12 +1,16 @@
 """
-FastAPI backend for MaxarFootprintsExtraction web application (v4.0 Dual-Source: Maxar + OSM + Hybrid).
+FastAPI backend for MaxarFootprintsExtraction web application
+(v4.1 Privacy-First Anonymous Sessions + Zero Shared Cache + Dual-Source Maxar/OSM/Hybrid).
 """
 
 from __future__ import annotations
 
+import logging
 import re
+import secrets
 import shutil
 import threading
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -14,19 +18,17 @@ from pathlib import Path
 from typing import Any, Literal
 
 import requests
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from backend.extractor import (
     ExtractionCancelledError,
-    clear_tile_cache,
     compare_job_with_osm,
     compute_urban_density,
     export_multilayer_gpkg,
     fetch_osm_for_existing_job,
-    get_cache_stats,
     get_quadkeys_geojson,
     list_available_countries,
     parse_uploaded_aoi,
@@ -34,29 +36,40 @@ from backend.extractor import (
     run_extraction_pipeline,
 )
 from backend.history import (
+    SESSION_TTL_SECONDS,
     delete_job_record,
+    delete_session_jobs,
     get_job,
     init_db,
     list_jobs,
+    pop_expired_jobs,
     save_job,
 )
 
+logger = logging.getLogger(__name__)
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 OUTPUTS_DIR = BASE_DIR / "outputs"
+LEGACY_CACHE_DIR = BASE_DIR / "cache"
 FRONTEND_DIR = BASE_DIR / "frontend"
+
+COOKIE_NAME = "maxar_sid"
+SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+REAPER_INTERVAL_SECONDS = 600
 
 OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
 init_db()
 
-app = FastAPI(title="Maxar Footprints Extraction", version="4.0.0")
+app = FastAPI(title="Maxar Footprints Extraction", version="4.1.0")
 executor = ThreadPoolExecutor(max_workers=2)
 
 active_jobs: dict[str, dict[str, Any]] = {}
 job_cancel_events: dict[str, threading.Event] = {}
+_jobs_lock = threading.Lock()
 
 NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
 NOMINATIM_HEADERS = {
-    "User-Agent": "MaxarFootprintsExtraction/4.0 (https://github.com/edgarfigueira/MaxarFootprintsExtraction)",
+    "User-Agent": "MaxarFootprintsExtraction/4.1 (https://github.com/edgarfigueira/MaxarFootprintsExtraction)",
     "Accept-Language": "pt,en;q=0.8",
 }
 
@@ -74,6 +87,90 @@ DataSourceType = Literal["maxar", "osm", "both"]
 SourceViewType = Literal["maxar", "osm", "hybrid"]
 ExportSourceType = Literal["maxar", "osm", "hybrid", "all_layers"]
 HybridStrategyType = Literal["osm_priority", "maxar_priority"]
+
+
+def cleanup_expired_sessions(ttl_seconds: int = SESSION_TTL_SECONDS) -> list[str]:
+    """Delete expired or unowned ephemeral job records and their on-disk folders."""
+    expired_ids = pop_expired_jobs(ttl_seconds=ttl_seconds)
+    for jid in expired_ids:
+        with _jobs_lock:
+            if jid in active_jobs:
+                continue
+        shutil.rmtree(OUTPUTS_DIR / jid, ignore_errors=True)
+    return expired_ids
+
+
+def _reaper_loop() -> None:
+    while True:
+        time.sleep(REAPER_INTERVAL_SECONDS)
+        try:
+            removed = cleanup_expired_sessions(SESSION_TTL_SECONDS)
+            if removed:
+                logger.info("Ephemeral cleanup removed %d expired job(s).", len(removed))
+        except Exception as exc:
+            logger.warning("Ephemeral session reaper error: %s", exc)
+
+
+# Remove any legacy global shared tile cache folder and expired records on startup
+if LEGACY_CACHE_DIR.exists():
+    shutil.rmtree(LEGACY_CACHE_DIR, ignore_errors=True)
+cleanup_expired_sessions(SESSION_TTL_SECONDS)
+_reaper_thread = threading.Thread(target=_reaper_loop, name="session-reaper", daemon=True)
+_reaper_thread.start()
+
+
+def _valid_session_id(raw: str | None) -> str | None:
+    if raw and SESSION_ID_RE.match(raw):
+        return raw
+    return None
+
+
+@app.middleware("http")
+async def anonymous_session_middleware(request: Request, call_next):
+    """Assign each browser a strict, anonymous HttpOnly session cookie (no accounts/passwords)."""
+    existing = _valid_session_id(request.cookies.get(COOKIE_NAME))
+    sid = existing or secrets.token_urlsafe(24)
+    request.state.session_id = sid
+    response = await call_next(request)
+    if not existing:
+        response.set_cookie(
+            key=COOKIE_NAME,
+            value=sid,
+            httponly=True,
+            samesite="lax",
+            secure=(request.url.scheme == "https"),
+            max_age=86400,
+            path="/",
+        )
+    return response
+
+
+def get_session_id(request: Request) -> str:
+    sid = getattr(request.state, "session_id", None)
+    if sid:
+        return sid
+    cookie_sid = _valid_session_id(request.cookies.get(COOKIE_NAME))
+    return cookie_sid or secrets.token_urlsafe(24)
+
+
+def _public_job(job: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of a job dict without leaking internal session identifiers."""
+    return {k: v for k, v in job.items() if k != "session_id"}
+
+
+def _require_own_job(job_id: str, sid: str) -> dict[str, Any]:
+    """Resolve a job strictly owned by `sid`, returning 404 if missing or owned by another session."""
+    with _jobs_lock:
+        live = active_jobs.get(job_id)
+        if live is not None:
+            if live.get("session_id") != sid:
+                raise HTTPException(status_code=404, detail="Job not found")
+            return live
+
+    persisted = get_job(job_id, session_id=sid)
+    if not persisted:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return persisted
 
 
 class FilterParams(BaseModel):
@@ -106,7 +203,6 @@ class ExtractRequest(BaseModel):
     overlap_threshold: float = Field(default=0.25, ge=0.05, le=0.95)
     prefer_subdivided: bool = True
     max_tiles: int | None = Field(default=None, ge=1)
-    use_cache: bool = True
 
 
 class ReexportRequest(BaseModel):
@@ -149,23 +245,26 @@ def _bbox_to_polygon_geojson(bbox: list[str]) -> dict[str, Any]:
     }
 
 
-def _resolve_job(job_id: str) -> dict[str, Any] | None:
-    return active_jobs.get(job_id) or get_job(job_id)
-
-
 def _safe_name_from_job(job: dict[str, Any]) -> str:
     raw = str(job.get("label") or job.get("country") or "aoi").lower()
     return re.sub(r"[^a-z0-9_]+", "_", raw).strip("_") or "aoi"
 
 
 def _run_job(job_id: str, req: ExtractRequest, cancel_event: threading.Event) -> None:
-    job = active_jobs[job_id]
+    with _jobs_lock:
+        job = active_jobs.get(job_id)
+    if job is None:
+        return
+
     if cancel_event.is_set():
         job["status"] = "cancelled"
         job["step"] = "cancelled"
         job["message"] = "Job cancelled before starting."
         job["logs"].append("[CANCELLED] Job cancelled before starting.")
         save_job(job)
+        with _jobs_lock:
+            active_jobs.pop(job_id, None)
+            job_cancel_events.pop(job_id, None)
         return
 
     job["status"] = "running"
@@ -193,7 +292,6 @@ def _run_job(job_id: str, req: ExtractRequest, cancel_event: threading.Event) ->
             overlap_threshold=req.overlap_threshold,
             prefer_subdivided=req.prefer_subdivided,
             max_tiles=req.max_tiles,
-            use_cache=req.use_cache,
             progress_callback=on_progress,
             cancel_event=cancel_event,
         )
@@ -212,9 +310,15 @@ def _run_job(job_id: str, req: ExtractRequest, cancel_event: threading.Event) ->
         job["message"] = str(exc)
         job["logs"].append(f"[ERROR] {exc}")
     finally:
-        save_job(job)
-        active_jobs.pop(job_id, None)
-        job_cancel_events.pop(job_id, None)
+        with _jobs_lock:
+            still_active = job_id in active_jobs
+            active_jobs.pop(job_id, None)
+            job_cancel_events.pop(job_id, None)
+        # Only persist if the user did not already clear/delete the session while running
+        if still_active:
+            save_job(job)
+        else:
+            shutil.rmtree(OUTPUTS_DIR / job_id, ignore_errors=True)
 
 
 @app.get("/favicon.ico", include_in_schema=False)
@@ -299,31 +403,51 @@ def api_quadkeys(req: QuadkeysRequest):
         raise HTTPException(status_code=400, detail=str(exc))
 
 
-@app.get("/api/cache")
-def api_cache_stats():
-    return get_cache_stats()
+@app.delete("/api/session/clear")
+def api_session_clear(sid: str = Depends(get_session_id)):
+    """Immediately cancel any active jobs and erase all session records and files for this browser."""
+    active_ids: list[str] = []
+    with _jobs_lock:
+        for jid, live in list(active_jobs.items()):
+            if live.get("session_id") == sid:
+                ev = job_cancel_events.pop(jid, None)
+                if ev:
+                    ev.set()
+                active_jobs.pop(jid, None)
+                active_ids.append(jid)
 
+    db_ids = delete_session_jobs(sid)
+    all_ids = set(active_ids) | set(db_ids)
+    for jid in all_ids:
+        shutil.rmtree(OUTPUTS_DIR / jid, ignore_errors=True)
 
-@app.delete("/api/cache")
-def api_cache_clear():
-    return clear_tile_cache()
+    return {"cleared": True, "deleted_jobs": len(all_ids)}
 
 
 @app.get("/api/jobs")
-def api_list_jobs(limit: int = Query(default=50, ge=1, le=200)):
-    persisted = list_jobs(limit=limit)
+def api_list_jobs(
+    limit: int = Query(default=50, ge=1, le=200),
+    sid: str = Depends(get_session_id),
+):
+    persisted = list_jobs(session_id=sid, limit=limit)
     by_id = {j["job_id"]: j for j in persisted}
-    for jid, live in active_jobs.items():
-        compact = {k: v for k, v in live.items() if k != "aoi_geojson"}
-        by_id[jid] = compact
+    with _jobs_lock:
+        for jid, live in active_jobs.items():
+            if live.get("session_id") == sid:
+                compact = {
+                    k: v
+                    for k, v in live.items()
+                    if k not in ("aoi_geojson", "session_id")
+                }
+                by_id[jid] = compact
     merged = sorted(
         by_id.values(), key=lambda x: x.get("created_at", ""), reverse=True
     )
-    return {"jobs": merged[:limit]}
+    return {"jobs": merged[:limit], "ttl_seconds": SESSION_TTL_SECONDS}
 
 
 @app.post("/api/extract")
-def api_extract(req: ExtractRequest):
+def api_extract(req: ExtractRequest, sid: str = Depends(get_session_id)):
     if not req.country and not req.aoi_geojson:
         raise HTTPException(
             status_code=400,
@@ -332,11 +456,11 @@ def api_extract(req: ExtractRequest):
 
     job_id = str(uuid.uuid4())[:8]
     cancel_event = threading.Event()
-    job_cancel_events[job_id] = cancel_event
 
-    label = req.label or req.country or "Área personalizada (AOI)"
+    label = req.label or req.country or "AOI"
     job: dict[str, Any] = {
         "job_id": job_id,
+        "session_id": sid,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "label": label,
         "country": req.country,
@@ -351,7 +475,6 @@ def api_extract(req: ExtractRequest):
         "clean_geometries": req.clean_geometries,
         "filters": req.filters.model_dump(),
         "max_tiles": req.max_tiles,
-        "use_cache": req.use_cache,
         "status": "queued",
         "progress": 0,
         "step": "queued",
@@ -359,7 +482,9 @@ def api_extract(req: ExtractRequest):
         "logs": ["Job queued..."],
         "result": None,
     }
-    active_jobs[job_id] = job
+    with _jobs_lock:
+        job_cancel_events[job_id] = cancel_event
+        active_jobs[job_id] = job
     save_job(job)
 
     executor.submit(_run_job, job_id, req, cancel_event)
@@ -367,27 +492,35 @@ def api_extract(req: ExtractRequest):
 
 
 @app.post("/api/jobs/{job_id}/cancel")
-def api_job_cancel(job_id: str):
-    job = active_jobs.get(job_id)
-    event = job_cancel_events.get(job_id)
-    if not job or not event:
-        existing = get_job(job_id)
-        if not existing:
-            raise HTTPException(status_code=404, detail="Job not found")
-        return {"status": existing["status"], "message": "Job already finished."}
+def api_job_cancel(job_id: str, sid: str = Depends(get_session_id)):
+    with _jobs_lock:
+        job = active_jobs.get(job_id)
+        event = job_cancel_events.get(job_id)
+        if job is not None:
+            if job.get("session_id") != sid:
+                raise HTTPException(status_code=404, detail="Job not found")
+            if event:
+                event.set()
+            job["status"] = "cancelling"
+            job["logs"].append("[INFO] Cancellation requested...")
+            save_job(job)
+            return {"status": "cancelling", "message": "Cancellation signal sent."}
 
-    event.set()
-    job["status"] = "cancelling"
-    job["logs"].append("[INFO] Cancellation requested...")
-    save_job(job)
-    return {"status": "cancelling", "message": "Cancellation signal sent."}
+    existing = get_job(job_id, session_id=sid)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return {"status": existing["status"], "message": "Job already finished."}
 
 
 @app.post("/api/jobs/{job_id}/fetch-osm")
-def api_job_fetch_osm(job_id: str, req: FetchOsmRequest | None = None):
+def api_job_fetch_osm(
+    job_id: str,
+    req: FetchOsmRequest | None = None,
+    sid: str = Depends(get_session_id),
+):
     """Fetch OpenStreetMap buildings on demand for a Maxar-only job and build the Hybrid layer."""
-    job = _resolve_job(job_id)
-    if not job or job.get("status") != "completed" or not job.get("result"):
+    job = _require_own_job(job_id, sid)
+    if job.get("status") != "completed" or not job.get("result"):
         raise HTTPException(
             status_code=400, detail="Only completed jobs can fetch OSM data."
         )
@@ -413,21 +546,25 @@ def api_job_fetch_osm(job_id: str, req: FetchOsmRequest | None = None):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Falha ao obter OSM (Overpass): {exc}")
+        raise HTTPException(status_code=502, detail=f"Overpass OSM error: {exc}")
 
     merged_result = {**old_res, **osm_update}
     job["data_source"] = "both"
     job["result"] = merged_result
     job["logs"].append(f"[OSM] {osm_update['osm_message']}")
     save_job(job)
-    return job
+    return _public_job(job)
 
 
 @app.post("/api/jobs/{job_id}/reexport")
-def api_job_reexport(job_id: str, req: ReexportRequest):
+def api_job_reexport(
+    job_id: str,
+    req: ReexportRequest,
+    sid: str = Depends(get_session_id),
+):
     """Apply new filters, hybrid rules, source selection (or all_layers GPKG), format, or CRS."""
-    job = _resolve_job(job_id)
-    if not job or job.get("status") != "completed" or not job.get("result"):
+    job = _require_own_job(job_id, sid)
+    if job.get("status") != "completed" or not job.get("result"):
         raise HTTPException(
             status_code=400, detail="Only completed jobs can be re-exported."
         )
@@ -469,17 +606,18 @@ def api_job_reexport(job_id: str, req: ReexportRequest):
         f"[RE-EXPORT] {req.export_source.upper()} -> {job['output_format'].upper()} ({new_res['resolved_crs']})"
     )
     save_job(job)
-    return job
+    return _public_job(job)
 
 
 @app.get("/api/jobs/{job_id}/download-bundle")
 def api_job_download_bundle(
     job_id: str,
     target_crs: CRSType = Query(default="EPSG:4326"),
+    sid: str = Depends(get_session_id),
 ):
     """Generate and download a single multi-layer GeoPackage containing all available layers."""
-    job = _resolve_job(job_id)
-    if not job or job.get("status") != "completed" or not job.get("result"):
+    job = _require_own_job(job_id, sid)
+    if job.get("status") != "completed" or not job.get("result"):
         raise HTTPException(status_code=404, detail="Job not available")
 
     res = job["result"]
@@ -494,44 +632,44 @@ def api_job_download_bundle(
             aoi_geojson=job.get("aoi_geojson"),
         )
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Falha ao gerar pacote GPKG: {exc}")
+        raise HTTPException(status_code=500, detail=f"GPKG bundle error: {exc}")
 
     return FileResponse(bundle_path, filename=bundle_path.name)
 
 
 @app.delete("/api/jobs/{job_id}")
-def api_job_delete(job_id: str):
-    event = job_cancel_events.get(job_id)
-    if event:
-        event.set()
-    active_jobs.pop(job_id, None)
-    job_cancel_events.pop(job_id, None)
+def api_job_delete(job_id: str, sid: str = Depends(get_session_id)):
+    _require_own_job(job_id, sid)
+    with _jobs_lock:
+        live = active_jobs.get(job_id)
+        if live is not None and live.get("session_id") == sid:
+            ev = job_cancel_events.pop(job_id, None)
+            if ev:
+                ev.set()
+            active_jobs.pop(job_id, None)
 
-    deleted = delete_job_record(job_id)
+    delete_job_record(job_id, session_id=sid)
     job_dir = OUTPUTS_DIR / job_id
     if job_dir.exists():
         shutil.rmtree(job_dir, ignore_errors=True)
 
-    if not deleted and not job_dir.exists():
-        raise HTTPException(status_code=404, detail="Job not found")
     return {"deleted": True, "job_id": job_id}
 
 
 @app.get("/api/jobs/{job_id}")
-def api_job_status(job_id: str):
-    job = _resolve_job(job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
-    return job
+def api_job_status(job_id: str, sid: str = Depends(get_session_id)):
+    job = _require_own_job(job_id, sid)
+    return _public_job(job)
 
 
 @app.get("/api/jobs/{job_id}/preview")
 def api_job_preview(
     job_id: str,
     source: SourceViewType | None = Query(default=None),
+    sid: str = Depends(get_session_id),
 ):
-    job = _resolve_job(job_id)
-    if not job or job.get("status") != "completed" or not job.get("result"):
+    job = _require_own_job(job_id, sid)
+    if job.get("status") != "completed" or not job.get("result"):
         raise HTTPException(status_code=404, detail="Preview not available")
 
     res = job["result"]
@@ -541,7 +679,6 @@ def api_job_preview(
             p = Path(previews[source]["preview_file"])
             if p.exists():
                 return FileResponse(p, media_type="application/geo+json")
-        # Legacy fallback for maxar
         if source == "maxar":
             p = Path(res["preview_file"])
             if p.exists():
@@ -555,9 +692,9 @@ def api_job_preview(
 
 
 @app.get("/api/jobs/{job_id}/download")
-def api_job_download(job_id: str):
-    job = _resolve_job(job_id)
-    if not job or job.get("status") != "completed" or not job.get("result"):
+def api_job_download(job_id: str, sid: str = Depends(get_session_id)):
+    job = _require_own_job(job_id, sid)
+    if job.get("status") != "completed" or not job.get("result"):
         raise HTTPException(status_code=404, detail="Download not available")
     output_file = Path(job["result"]["output_file"])
     if not output_file.exists():
@@ -566,9 +703,9 @@ def api_job_download(job_id: str):
 
 
 @app.post("/api/jobs/{job_id}/osm-compare")
-def api_job_osm_compare(job_id: str):
-    job = _resolve_job(job_id)
-    if not job or job.get("status") != "completed":
+def api_job_osm_compare(job_id: str, sid: str = Depends(get_session_id)):
+    job = _require_own_job(job_id, sid)
+    if job.get("status") != "completed":
         raise HTTPException(
             status_code=400, detail="Only completed jobs can be compared with OSM."
         )
@@ -586,7 +723,8 @@ def api_job_osm_compare(job_id: str):
 
 
 @app.get("/api/jobs/{job_id}/osm-missing-download")
-def api_job_osm_missing_download(job_id: str):
+def api_job_osm_missing_download(job_id: str, sid: str = Depends(get_session_id)):
+    _require_own_job(job_id, sid)
     missing_file = OUTPUTS_DIR / job_id / "exports" / "missing_in_osm.geojson"
     if not missing_file.exists():
         raise HTTPException(
@@ -600,9 +738,13 @@ def api_job_osm_missing_download(job_id: str):
 
 
 @app.post("/api/jobs/{job_id}/urban-density")
-def api_job_urban_density(job_id: str, req: UrbanDensityRequest):
-    job = _resolve_job(job_id)
-    if not job or job.get("status") != "completed" or not job.get("result"):
+def api_job_urban_density(
+    job_id: str,
+    req: UrbanDensityRequest,
+    sid: str = Depends(get_session_id),
+):
+    job = _require_own_job(job_id, sid)
+    if job.get("status") != "completed" or not job.get("result"):
         raise HTTPException(
             status_code=400, detail="Only completed jobs can run urban density analysis."
         )
@@ -629,7 +771,9 @@ def api_job_urban_density(job_id: str, req: UrbanDensityRequest):
 def api_job_urban_density_download(
     job_id: str,
     fmt: Literal["gpkg", "geojson", "csv"] = Query(default="gpkg"),
+    sid: str = Depends(get_session_id),
 ):
+    _require_own_job(job_id, sid)
     file_map = {
         "gpkg": ("urban_density_grid.gpkg", f"{job_id}_densidade_urbana.gpkg"),
         "geojson": ("urban_density_grid.geojson", f"{job_id}_densidade_urbana.geojson"),
@@ -639,7 +783,7 @@ def api_job_urban_density_download(
     path = OUTPUTS_DIR / job_id / "exports" / src_name
     if not path.exists():
         raise HTTPException(
-            status_code=404, detail="Executa primeiro a Análise de Densidade Urbanística."
+            status_code=404, detail="Run Urban Density Analysis first."
         )
     return FileResponse(path, filename=dl_name)
 

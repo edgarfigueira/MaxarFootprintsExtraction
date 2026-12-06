@@ -17,11 +17,11 @@ v4.0 capabilities:
 from __future__ import annotations
 
 import gzip
-import hashlib
 import json
 import logging
 import math
 import re
+import shutil
 import tempfile
 import threading
 import zipfile
@@ -42,8 +42,6 @@ from shapely.strtree import STRtree
 logger = logging.getLogger(__name__)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-CACHE_DIR = BASE_DIR / "cache" / "tiles"
-CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
 DATASET_LINKS_URL = (
     "https://minedbuildings.z5.web.core.windows.net/global-buildings/dataset-links.csv"
@@ -140,37 +138,6 @@ def quadkey_to_bbox(quadkey: str) -> tuple[float, float, float, float]:
         math.atan(math.sinh(math.pi * (1.0 - 2.0 * (tile_y + 1) / n)))
     )
     return (min_lon, min_lat, max_lon, max_lat)
-
-
-def tile_cache_path(quadkey: str, url: str) -> Path:
-    url_hash = hashlib.md5(url.encode("utf-8")).hexdigest()[:8]
-    return CACHE_DIR / f"{quadkey}_{url_hash}.csv.gz"
-
-
-def is_tile_cached(quadkey: str, url: str) -> bool:
-    path = tile_cache_path(quadkey, url)
-    return path.exists() and path.stat().st_size > 0
-
-
-def get_cache_stats() -> dict[str, int]:
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    files = [p for p in CACHE_DIR.glob("*.csv.gz") if p.is_file()]
-    total_bytes = sum(p.stat().st_size for p in files)
-    return {"files": len(files), "size_bytes": total_bytes}
-
-
-def clear_tile_cache() -> dict[str, int]:
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    deleted = 0
-    freed_bytes = 0
-    for p in CACHE_DIR.glob("*.csv.gz"):
-        if p.is_file():
-            freed_bytes += p.stat().st_size
-            p.unlink(missing_ok=True)
-            deleted += 1
-    for tmp in CACHE_DIR.glob("*.tmp"):
-        tmp.unlink(missing_ok=True)
-    return {"deleted_files": deleted, "freed_bytes": freed_bytes}
 
 
 def get_dataset_links(force_refresh: bool = False) -> pd.DataFrame:
@@ -300,17 +267,10 @@ def get_quadkeys_geojson(
     matched = find_matching_links(country=country, aoi_geojson=aoi_geojson)
 
     features: list[dict[str, Any]] = []
-    cached_count = 0
     total_size_bytes = 0
-    remote_size_bytes = 0
 
     for row in matched.itertuples(index=False):
-        cached = is_tile_cached(row.QuadKey, row.Url)
         size_b = int(row.size_bytes)
-        if cached:
-            cached_count += 1
-        else:
-            remote_size_bytes += size_b
         total_size_bytes += size_b
 
         poly = box(row.min_lon, row.min_lat, row.max_lon, row.max_lat)
@@ -324,12 +284,11 @@ def get_quadkeys_geojson(
                     "Size": row.Size,
                     "size_bytes": size_b,
                     "UploadDate": str(getattr(row, "UploadDate", "")),
-                    "cached": cached,
                 },
             }
         )
 
-    download_sec = remote_size_bytes / (4 * 1024 * 1024)
+    download_sec = total_size_bytes / (4 * 1024 * 1024)
     parse_sec = total_size_bytes / (12 * 1024 * 1024)
     estimated_seconds = max(1, int(round(download_sec + parse_sec))) if features else 0
 
@@ -347,8 +306,6 @@ def get_quadkeys_geojson(
         "summary": {
             "tile_count": len(features),
             "total_size_bytes": total_size_bytes,
-            "remote_size_bytes": remote_size_bytes,
-            "cached_count": cached_count,
             "estimated_seconds": estimated_seconds,
             "osm_eligible": osm_eligible,
         },
@@ -363,16 +320,13 @@ def _check_cancelled(cancel_event: threading.Event | None) -> None:
 def _download_tile(
     quadkey: str,
     url: str,
-    use_cache: bool,
+    dest_dir: Path,
+    idx: int,
     cancel_event: threading.Event | None,
-) -> tuple[Path, bool]:
+) -> Path:
     _check_cancelled(cancel_event)
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    target = tile_cache_path(quadkey, url)
-
-    if use_cache and target.exists() and target.stat().st_size > 0:
-        return target, True
-
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    target = dest_dir / f"{quadkey}_{idx}.csv.gz"
     tmp_path = target.with_suffix(f".{threading.get_ident()}.tmp")
     try:
         with requests.get(url, stream=True, timeout=60) as resp:
@@ -383,7 +337,7 @@ def _download_tile(
                     if chunk:
                         f.write(chunk)
         tmp_path.replace(target)
-        return target, False
+        return target
     except Exception:
         tmp_path.unlink(missing_ok=True)
         raise
@@ -1531,14 +1485,13 @@ def run_extraction_pipeline(
     overlap_threshold: float = 0.25,
     prefer_subdivided: bool = True,
     max_tiles: int | None = None,
-    use_cache: bool = True,
     progress_callback: Callable[[int, str, str], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
     """
     Full dual-source GIS pipeline:
-    - Extracts Maxar (parallel tile downloads + cache) and/or OpenStreetMap (Overpass)
-    - Preserves full Maxar & full OSM masters non-destructively
+    - Extracts Maxar (ephemeral per-job parallel tile downloads, immediately deleted) and/or OpenStreetMap (Overpass)
+    - Preserves full Maxar & full OSM masters non-destructively within the session-isolated job folder
     - Graceful OSM fallback in 'both' mode if Overpass fails or area is too large
     - Computes configurable Hybrid conflation, per-source metric stats, and exports
     """
@@ -1566,7 +1519,6 @@ def run_extraction_pipeline(
     maxar_gdf: gpd.GeoDataFrame | None = None
     osm_gdf: gpd.GeoDataFrame | None = None
     total_tiles = 0
-    cached_hits = 0
     removed_invalid = 0
     utm_crs: str | None = None
     aoi_area_m2: float | None = None
@@ -1590,51 +1542,53 @@ def run_extraction_pipeline(
             total_tiles = len(rows)
             notify(10, "downloading", f"Matched {total_tiles} Maxar tile(s). Downloading in parallel...")
 
-            downloaded_tiles: dict[int, tuple[Path, bool]] = {}
-            with ThreadPoolExecutor(max_workers=min(4, total_tiles)) as dl_pool:
-                future_map = {
-                    dl_pool.submit(
-                        _download_tile, row.QuadKey, row.Url, use_cache, cancel_event
-                    ): idx
-                    for idx, row in enumerate(rows)
-                }
-                completed_dl = 0
-                for fut in as_completed(future_map):
+            tmp_tiles_dir = output_dir / "_tmp_tiles"
+            tmp_tiles_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                downloaded_tiles: dict[int, Path] = {}
+                with ThreadPoolExecutor(max_workers=min(4, total_tiles)) as dl_pool:
+                    future_map = {
+                        dl_pool.submit(
+                            _download_tile, row.QuadKey, row.Url, tmp_tiles_dir, idx, cancel_event
+                        ): idx
+                        for idx, row in enumerate(rows)
+                    }
+                    completed_dl = 0
+                    for fut in as_completed(future_map):
+                        _check_cancelled(cancel_event)
+                        idx = future_map[fut]
+                        tile_path = fut.result()
+                        downloaded_tiles[idx] = tile_path
+                        completed_dl += 1
+                        pct = 10 + int((completed_dl / total_tiles) * 25)
+                        notify(
+                            pct,
+                            "downloading",
+                            f"Maxar tile {completed_dl}/{total_tiles} ({rows[idx].QuadKey}) ready",
+                        )
+
+                all_records: list[dict[str, Any]] = []
+                for idx, row in enumerate(rows):
                     _check_cancelled(cancel_event)
-                    idx = future_map[fut]
-                    tile_path, from_cache = fut.result()
-                    downloaded_tiles[idx] = (tile_path, from_cache)
-                    if from_cache:
-                        cached_hits += 1
-                    completed_dl += 1
-                    pct = 10 + int((completed_dl / total_tiles) * 25)
-                    tag = "cache" if from_cache else "downloaded"
+                    tile_file = downloaded_tiles[idx]
+                    tile_records = _read_tile_features(
+                        tile_file=tile_file,
+                        quadkey=row.QuadKey,
+                        location=row.Location,
+                        aoi_geom=aoi_geom,
+                        prepared_aoi=prepared_aoi,
+                        clip_mode=clip_mode,
+                        cancel_event=cancel_event,
+                    )
+                    all_records.extend(tile_records)
+                    pct = 36 + int(((idx + 1) / total_tiles) * 20)
                     notify(
                         pct,
-                        "downloading",
-                        f"Maxar tile {completed_dl}/{total_tiles} ({rows[idx].QuadKey}) ready [{tag}]",
+                        "processing",
+                        f"Parsed Maxar tile {idx + 1}/{total_tiles} ({row.QuadKey}): {len(tile_records):,} buildings",
                     )
-
-            all_records: list[dict[str, Any]] = []
-            for idx, row in enumerate(rows):
-                _check_cancelled(cancel_event)
-                tile_file, _ = downloaded_tiles[idx]
-                tile_records = _read_tile_features(
-                    tile_file=tile_file,
-                    quadkey=row.QuadKey,
-                    location=row.Location,
-                    aoi_geom=aoi_geom,
-                    prepared_aoi=prepared_aoi,
-                    clip_mode=clip_mode,
-                    cancel_event=cancel_event,
-                )
-                all_records.extend(tile_records)
-                pct = 36 + int(((idx + 1) / total_tiles) * 20)
-                notify(
-                    pct,
-                    "processing",
-                    f"Parsed Maxar tile {idx + 1}/{total_tiles} ({row.QuadKey}): {len(tile_records):,} buildings",
-                )
+            finally:
+                shutil.rmtree(tmp_tiles_dir, ignore_errors=True)
 
             maxar_gdf = (
                 gpd.GeoDataFrame(all_records, geometry="geometry", crs="EPSG:4326")
@@ -1816,7 +1770,6 @@ def run_extraction_pipeline(
         "preview_count": previews_meta[primary_source]["preview_count"],
         "preview_truncated": previews_meta[primary_source]["preview_truncated"],
         "tile_count": total_tiles,
-        "cached_hits": cached_hits,
         "resolved_crs": resolved_crs,
         "utm_crs": resolved_utm,
         "aoi_area_m2": aoi_area_m2,

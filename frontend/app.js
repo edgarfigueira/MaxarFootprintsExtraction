@@ -46,9 +46,6 @@ const formatSelect = document.getElementById("format-select");
 const crsSelect = document.getElementById("crs-select");
 const optAddMetrics = document.getElementById("opt-add-metrics");
 const optCleanGeom = document.getElementById("opt-clean-geom");
-const useCacheCheckbox = document.getElementById("use-cache");
-const clearCacheBtn = document.getElementById("clear-cache-btn");
-const cacheStatsEl = document.getElementById("cache-stats");
 
 const startBtn = document.getElementById("start-btn");
 const cancelBtn = document.getElementById("cancel-btn");
@@ -131,9 +128,10 @@ const anDownloadBtn = document.getElementById("an-download-btn");
 const bundleDownloadBtn = document.getElementById("bundle-download-btn");
 const reexportMsg = document.getElementById("reexport-msg");
 
-// History & Map Toolbar
+// Session & Map Toolbar
 const historyList = document.getElementById("history-list");
 const refreshHistoryBtn = document.getElementById("refresh-history-btn");
+const clearSessionBtn = document.getElementById("clear-session-btn");
 const colorBySelect = document.getElementById("color-by-select");
 const mapLegend = document.getElementById("map-legend");
 const mapContainer = document.getElementById("map-container");
@@ -199,6 +197,16 @@ const tutorialSkipBtn = document.getElementById("tutorial-skip-btn");
 // ================= CONSTANTS & STATE =================
 const EMPTY_FC = { type: "FeatureCollection", features: [] };
 
+function tr(key, vars = null) {
+  return typeof window.t === "function" ? window.t(key, vars) : key;
+}
+
+function translateStatus(status) {
+  const key = `status_${String(status || "").toLowerCase()}`;
+  const val = tr(key);
+  return val === key ? String(status || "") : val;
+}
+
 let selectionMode = "aoi";
 let allCountries = [];
 let currentAoiGeojson = null;
@@ -208,6 +216,9 @@ let loadedJob = null;
 let activeSourceView = "maxar"; // "maxar" | "osm" | "both" | "hybrid"
 let previewCache = { maxar: null, osm: null, hybrid: null };
 let pollTimer = null;
+let lastQuadkeySummary = null;
+let lastUrbanData = null;
+let lastLegendMode = "uniform";
 
 let mapReady = false;
 let is3D = false;
@@ -408,8 +419,8 @@ map.on("load", () => {
     type: "fill",
     source: "quadkeys",
     paint: {
-      "fill-color": ["case", ["boolean", ["get", "cached"], false], "#22c55e", "#38bdf8"],
-      "fill-opacity": ["case", ["boolean", ["get", "cached"], false], 0.14, 0.08],
+      "fill-color": "#38bdf8",
+      "fill-opacity": 0.08,
     },
   });
   map.addLayer({
@@ -417,7 +428,7 @@ map.on("load", () => {
     type: "line",
     source: "quadkeys",
     paint: {
-      "line-color": ["case", ["boolean", ["get", "cached"], false], "#22c55e", "#38bdf8"],
+      "line-color": "#38bdf8",
       "line-width": 1.6,
       "line-dasharray": [3, 3],
     },
@@ -584,14 +595,12 @@ map.on("load", () => {
       return;
     }
     const p = e.features[0].properties || {};
-    const cacheTag = p.cached ? "✓ Em cache local" : "☁ Remoto";
     qkTooltip
       .setLngLat(e.lngLat)
       .setHTML(
         `<b>QuadKey:</b> ${p.QuadKey}<br>` +
-          `<b>Região:</b> ${p.Location}<br>` +
-          `<b>Tamanho:</b> ${p.Size}<br>` +
-          `<b>Estado:</b> ${cacheTag}`
+          `<b>${tr("qk_region")}:</b> ${p.Location}<br>` +
+          `<b>${tr("qk_size")}:</b> ${p.Size}`
       )
       .addTo(map);
   });
@@ -601,31 +610,32 @@ map.on("load", () => {
   const handleBuildingClick = (e) => {
     if (interactionMode !== "none" || !e.features?.length) return;
     const p = e.features[0].properties || {};
+    const nd = tr("nd_label");
     const srcLabel = p.source === "osm" ? "OpenStreetMap" : "Maxar / Microsoft ML";
     const srcColor = p.source === "osm" ? "#86efac" : "#7dd3fc";
-    const areaStr = typeof p.area_m2 === "number" ? `${p.area_m2.toFixed(1)} m²` : "N/D";
-    const perimStr = typeof p.perimeter_m === "number" ? `${p.perimeter_m.toFixed(1)} m` : "N/D";
-    const heightStr = typeof p.height === "number" && p.height > 0 ? `${p.height.toFixed(1)} m` : "N/D";
-    const levelsStr = typeof p.levels === "number" && p.levels > 0 ? `${p.levels}` : "N/D";
-    const confStr = typeof p.confidence === "number" && p.confidence >= 0 ? `${(p.confidence * 100).toFixed(1)}%` : "N/D";
+    const areaStr = typeof p.area_m2 === "number" ? `${p.area_m2.toFixed(1)} m²` : nd;
+    const perimStr = typeof p.perimeter_m === "number" ? `${p.perimeter_m.toFixed(1)} m` : nd;
+    const heightStr = typeof p.height === "number" && p.height > 0 ? `${p.height.toFixed(1)} m` : nd;
+    const levelsStr = typeof p.levels === "number" && p.levels > 0 ? `${p.levels}` : nd;
+    const confStr = typeof p.confidence === "number" && p.confidence >= 0 ? `${(p.confidence * 100).toFixed(1)}%` : nd;
 
     let extra = "";
-    if (p.name) extra += `<br><b>Nome:</b> ${p.name}`;
-    if (p.building_type) extra += `<br><b>Tipo OSM:</b> ${p.building_type}`;
+    if (p.name) extra += `<br><b>${tr("pop_name")}:</b> ${p.name}`;
+    if (p.building_type) extra += `<br><b>${tr("pop_osm_type")}:</b> ${p.building_type}`;
     if (p.osm_status === "missing_in_osm") {
-      extra += `<br><b>Gap OSM:</b> <span style="color:#fca5a5">Em falta no OSM</span>`;
+      extra += `<br><b>${tr("pop_osm_gap")}:</b> <span style="color:#fca5a5">${tr("pop_missing")}</span>`;
     } else if (p.osm_status === "mapped_in_osm") {
-      extra += `<br><b>Gap OSM:</b> <span style="color:#86efac">Já mapeado</span>`;
+      extra += `<br><b>${tr("pop_osm_gap")}:</b> <span style="color:#86efac">${tr("pop_mapped")}</span>`;
     }
 
     buildingPopup
       .setLngLat(e.lngLat)
       .setHTML(
-        `<b>Fonte:</b> <span style="color:${srcColor}">${srcLabel}</span>` +
+        `<b>${tr("pop_source")}:</b> <span style="color:${srcColor}">${srcLabel}</span>` +
           extra +
-          `<br><b>Área:</b> ${areaStr} • <b>Perím.:</b> ${perimStr}` +
-          `<br><b>Pisos (OSM):</b> ${levelsStr} • <b>Altura:</b> ${heightStr}` +
-          `<br><b>Confiança:</b> ${confStr}`
+          `<br><b>${tr("pop_area")}:</b> ${areaStr} • <b>${tr("pop_perim")}:</b> ${perimStr}` +
+          `<br><b>${tr("pop_levels")}:</b> ${levelsStr} • <b>${tr("pop_height")}:</b> ${heightStr}` +
+          `<br><b>${tr("pop_conf")}:</b> ${confStr}`
       )
       .addTo(map);
   };
@@ -651,16 +661,17 @@ map.on("load", () => {
     if (bldgHits.length > 0) return;
 
     const p = e.features[0].properties || {};
+    const nd = tr("nd_label");
     buildingPopup
       .setLngLat(e.lngLat)
       .setHTML(
-        `<b>Célula ${p.cell_id || ""}</b> (${p.cell_area_ha} ha • ${(p.source || "").toUpperCase()})<br>` +
-          `<b>Tecido:</b> ${p.fabric_class || "N/D"}<br>` +
-          `<b>I<sub>o</sub> (Ocupação):</b> ${p.io_pct}%<br>` +
-          `<b>I<sub>u</sub> (FAR):</b> ${p.iu_far}<br>` +
-          `<b>Edifícios:</b> ${p.buildings_count} (${p.buildings_per_ha}/ha)<br>` +
-          `<b>ABC est.:</b> ${Math.round(p.abc_m2 || 0).toLocaleString()} m²<br>` +
-          `<b>Altura média:</b> ${p.mean_height_m} m (${p.mean_floors} pisos)`
+        `<b>${tr("pop_cell")} ${p.cell_id || ""}</b> (${p.cell_area_ha} ha • ${(p.source || "").toUpperCase()})<br>` +
+          `<b>${tr("pop_fabric")}:</b> ${p.fabric_class || nd}<br>` +
+          `<b>${tr("pop_io")}:</b> ${p.io_pct}%<br>` +
+          `<b>${tr("pop_iu")}:</b> ${p.iu_far}<br>` +
+          `<b>${tr("pop_buildings")}:</b> ${p.buildings_count} (${p.buildings_per_ha}/ha)<br>` +
+          `<b>${tr("pop_abc")}:</b> ${Math.round(p.abc_m2 || 0).toLocaleString()} m²<br>` +
+          `<b>${tr("pop_mean_h")}:</b> ${p.mean_height_m} m (${p.mean_floors} ${tr("pop_floors_unit")})`
       )
       .addTo(map);
   });
@@ -773,8 +784,8 @@ function applySwipeVisualState() {
     applyColorStyling("source");
     updateLegend("swipe_dual");
   } else {
-    swipeTagLeft.textContent = "Satélite Puro";
-    swipeTagRight.textContent = "Footprints Ativos";
+    swipeTagLeft.textContent = tr("swipe_pure_sat");
+    swipeTagRight.textContent = tr("swipe_active_fp");
     renderActiveSourceOnMap();
   }
   syncCompareLayers();
@@ -947,19 +958,19 @@ function startInteraction(mode) {
   modeBanner.classList.remove("hidden");
   if (mode === "draw_rect") {
     drawRectBtn.classList.add("active");
-    modeBannerText.textContent = "Retângulo: clica no 1.º canto no mapa (Esc para cancelar)";
+    modeBannerText.textContent = tr("banner_rect_1");
     modeBannerFinish.classList.add("hidden");
   } else if (mode === "draw_poly") {
     drawPolyBtn.classList.add("active");
-    modeBannerText.textContent = "Polígono: clica para marcar vértices • Duplo clique ou Concluir";
+    modeBannerText.textContent = tr("banner_poly");
     modeBannerFinish.classList.remove("hidden");
   } else if (mode === "measure_dist") {
     btnMeasureDist.classList.add("active");
-    modeBannerText.textContent = "Medir Distância: clica nos pontos (duplo clique para fixar)";
+    modeBannerText.textContent = tr("banner_dist");
     modeBannerFinish.classList.remove("hidden");
   } else if (mode === "measure_area") {
     btnMeasureArea.classList.add("active");
-    modeBannerText.textContent = "Medir Área: clica nos vértices do polígono (mín. 3 pontos)";
+    modeBannerText.textContent = tr("banner_area");
     modeBannerFinish.classList.remove("hidden");
   }
 }
@@ -1016,7 +1027,10 @@ function updateSketchOrMeasurePreview() {
     }));
     if (pts.length >= 2) {
       features.push({ type: "Feature", geometry: { type: "LineString", coordinates: pts }, properties: {} });
-      modeBannerText.textContent = `Distância: ${formatDistance(polylineDistanceMeters(pts))} (${interactionPts.length} ponto(s))`;
+      modeBannerText.textContent = tr("banner_dist_val", {
+        val: formatDistance(polylineDistanceMeters(pts)),
+        n: interactionPts.length,
+      });
     }
     setSourceData("measure", { type: "FeatureCollection", features });
   } else if (interactionMode === "measure_area") {
@@ -1031,7 +1045,10 @@ function updateSketchOrMeasurePreview() {
     }
     if (pts.length >= 3) {
       features.push({ type: "Feature", geometry: { type: "Polygon", coordinates: [[...pts, pts[0]]] }, properties: {} });
-      modeBannerText.textContent = `Área: ${formatArea(sphericalPolygonAreaM2(pts))} (${interactionPts.length} vértices)`;
+      modeBannerText.textContent = tr("banner_area_val", {
+        val: formatArea(sphericalPolygonAreaM2(pts)),
+        n: interactionPts.length,
+      });
     }
     setSourceData("measure", { type: "FeatureCollection", features });
   }
@@ -1042,7 +1059,7 @@ function finishInteraction() {
     if (interactionPts.length >= 3) {
       const ring = [...interactionPts, interactionPts[0]];
       clearInteraction(false);
-      setAoiGeometry({ type: "Polygon", coordinates: [ring] }, "Polígono desenhado", false);
+      setAoiGeometry({ type: "Polygon", coordinates: [ring] }, tr("drawn_poly"), false);
     } else {
       clearInteraction(false);
     }
@@ -1070,12 +1087,12 @@ map.on("click", (e) => {
   if (interactionMode === "draw_rect") {
     if (interactionPts.length === 0) {
       interactionPts.push(pt);
-      modeBannerText.textContent = "Retângulo: clica no 2.º canto para concluir";
+      modeBannerText.textContent = tr("banner_rect_2");
       updateSketchOrMeasurePreview();
     } else {
       const ring = buildRectCoords(interactionPts[0], pt);
       clearInteraction(false);
-      setAoiGeometry({ type: "Polygon", coordinates: [ring] }, "Retângulo desenhado", false);
+      setAoiGeometry({ type: "Polygon", coordinates: [ring] }, tr("drawn_rect"), false);
     }
   } else if (
     interactionMode === "draw_poly" ||
@@ -1218,7 +1235,7 @@ function setAoiGeometry(geometry, label, fitMap = true, fetchQk = true) {
   setSourceData("aoi", fc);
   if (fitMap) fitGeoJson(fc, 50);
 
-  aoiSummaryText.textContent = `AOI ativa: ${label}`;
+  aoiSummaryText.textContent = `${tr("aoi_active_prefix")}: ${label}`;
   aoiActiveBox.classList.remove("hidden");
 
   if (fetchQk && selectionMode === "aoi") {
@@ -1230,10 +1247,11 @@ function setAoiGeometry(geometry, label, fitMap = true, fetchQk = true) {
 function clearAoi() {
   currentAoiGeojson = null;
   currentAoiLabel = "";
+  lastQuadkeySummary = null;
   setSourceData("aoi", EMPTY_FC);
   clearInteraction(false);
   aoiActiveBox.classList.add("hidden");
-  aoiFileLabel.textContent = "Selecionar .geojson, .gpkg, .kml ou .zip";
+  aoiFileLabel.textContent = tr("upload_drop");
   aoiFileInput.value = "";
   if (selectionMode === "aoi") {
     setSourceData("quadkeys", EMPTY_FC);
@@ -1251,7 +1269,7 @@ async function runGeocodeSearch() {
 
   placeSearchBtn.disabled = true;
   placeSearchBtn.textContent = "...";
-  geocodeResults.innerHTML = `<div class="hint" style="padding:6px;">A pesquisar "${query}"...</div>`;
+  geocodeResults.innerHTML = `<div class="hint" style="padding:6px;">${tr("search_searching", { q: query })}</div>`;
   geocodeResults.classList.remove("hidden");
 
   try {
@@ -1262,7 +1280,7 @@ async function runGeocodeSearch() {
 
     geocodeResults.innerHTML = "";
     if (items.length === 0) {
-      geocodeResults.innerHTML = `<div class="hint" style="padding:6px;">Sem resultados encontrados.</div>`;
+      geocodeResults.innerHTML = `<div class="hint" style="padding:6px;">${tr("search_none")}</div>`;
       return;
     }
 
@@ -1270,7 +1288,7 @@ async function runGeocodeSearch() {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "geocode-item";
-      const tag = item.has_polygon ? "Polígono" : "BBox";
+      const tag = item.has_polygon ? tr("tag_polygon") : "BBox";
       btn.innerHTML = `<span>${item.display_name}</span><span class="geocode-tag">${tag}</span>`;
       btn.addEventListener("click", () => {
         geocodeResults.classList.add("hidden");
@@ -1280,10 +1298,10 @@ async function runGeocodeSearch() {
       geocodeResults.appendChild(btn);
     }
   } catch (err) {
-    geocodeResults.innerHTML = `<div class="hint" style="padding:6px;color:#fca5a5;">Erro: ${err.message}</div>`;
+    geocodeResults.innerHTML = `<div class="hint" style="padding:6px;color:#fca5a5;">${tr("err_prefix", { msg: err.message })}</div>`;
   } finally {
     placeSearchBtn.disabled = false;
-    placeSearchBtn.textContent = "Buscar";
+    placeSearchBtn.textContent = tr("btn_search");
   }
 }
 
@@ -1300,29 +1318,46 @@ aoiFileInput.addEventListener("change", async (e) => {
   const file = e.target.files?.[0];
   if (!file) return;
 
-  aoiFileLabel.textContent = `A processar ${file.name}...`;
+  aoiFileLabel.textContent = tr("upload_processing", { name: file.name });
   const formData = new FormData();
   formData.append("file", file);
 
   try {
     const res = await fetch("/api/upload-aoi", { method: "POST", body: formData });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || "Falha ao ler ficheiro.");
+    if (!res.ok) throw new Error(data.detail || "Upload error");
     aoiFileLabel.textContent = `✓ ${data.filename}`;
     setAoiGeometry(
       data.geometry,
-      `${data.filename} (${data.feature_count} polígono(s))`,
+      `${data.filename} (${tr("upload_polygons", { n: data.feature_count })})`,
       true
     );
   } catch (err) {
-    aoiFileLabel.textContent = `Erro: ${err.message}`;
+    aoiFileLabel.textContent = tr("err_prefix", { msg: err.message });
   }
 });
 
 // ================= QUADKEYS =================
+function renderQuadkeySummary(s) {
+  if (!s) return;
+  const osmBadge = s.osm_eligible
+    ? ` • <span style="color:#4ade80">${tr("qk_osm_ok")}</span>`
+    : ` • <span style="color:#fcd34d">${tr("qk_osm_large")}</span>`;
+  if (s.tile_count === 0) {
+    quadkeySummary.innerHTML = `${tr("qk_zero_tiles")}${osmBadge}`;
+  } else {
+    quadkeySummary.innerHTML =
+      `${tr("qk_tiles_summary", {
+        count: s.tile_count,
+        size: formatBytes(s.total_size_bytes),
+        dur: formatDuration(s.estimated_seconds),
+      })}${osmBadge}`;
+  }
+}
+
 async function refreshQuadkeys(payload, fitToQuadkeys = false) {
   quadkeyPanel.classList.remove("hidden");
-  quadkeySummary.textContent = "A calcular tiles QuadKey...";
+  quadkeySummary.textContent = tr("qk_calculating");
 
   try {
     const res = await fetch("/api/quadkeys", {
@@ -1331,26 +1366,17 @@ async function refreshQuadkeys(payload, fitToQuadkeys = false) {
       body: JSON.stringify(payload),
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || "Erro ao obter QuadKeys");
+    if (!res.ok) throw new Error(data.detail || "QuadKey error");
 
-    const s = data.summary;
-    const osmBadge = s.osm_eligible
-      ? ` • <span style="color:#4ade80">OSM compatível</span>`
-      : ` • <span style="color:#fcd34d">Área &gt;20km (só Maxar)</span>`;
-    if (s.tile_count === 0) {
-      quadkeySummary.innerHTML = `<strong>0 tiles</strong> Maxar intersetam esta área.${osmBadge}`;
-    } else {
-      quadkeySummary.innerHTML =
-        `<strong>${s.tile_count} tile(s)</strong> (~${formatBytes(s.total_size_bytes)}) • ` +
-        `<strong>${formatDuration(s.estimated_seconds)}</strong> • ` +
-        `<span style="color:#4ade80">${s.cached_count} cache</span>${osmBadge}`;
-    }
+    lastQuadkeySummary = data.summary;
+    renderQuadkeySummary(lastQuadkeySummary);
 
     setSourceData("quadkeys", data);
     applyQuadkeyVisibility();
     if (fitToQuadkeys) fitGeoJson(data, 40);
   } catch (err) {
-    quadkeySummary.textContent = `Erro ao carregar grelha: ${err.message}`;
+    lastQuadkeySummary = null;
+    quadkeySummary.textContent = tr("qk_err", { msg: err.message });
   }
 }
 
@@ -1362,7 +1388,7 @@ function applyQuadkeyVisibility() {
 
 toggleQuadkeys.addEventListener("change", applyQuadkeyVisibility);
 
-// ================= COUNTRIES & CACHE =================
+// ================= COUNTRIES =================
 function renderCountryOptions(filter = "") {
   const q = filter.trim().toLowerCase();
   const filtered = allCountries.filter((c) => c.name.toLowerCase().includes(q));
@@ -1379,7 +1405,7 @@ function renderCountryOptions(filter = "") {
     countrySelect.selectedIndex = 0;
     updateCountryInfo();
   } else {
-    countryInfo.textContent = "Nenhuma região encontrada.";
+    countryInfo.textContent = tr("countries_none");
   }
   updateStartButtonState();
 }
@@ -1403,34 +1429,9 @@ async function loadCountries() {
     allCountries = data.countries || [];
     renderCountryOptions();
   } catch (err) {
-    countryInfo.textContent = `Erro ao carregar países: ${err.message}`;
+    countryInfo.textContent = tr("countries_err", { msg: err.message });
   }
 }
-
-async function refreshCacheStats() {
-  try {
-    const res = await fetch("/api/cache");
-    const data = await res.json();
-    cacheStatsEl.textContent = `Cache em disco: ${data.files} tile(s) (${formatBytes(data.size_bytes)})`;
-  } catch {
-    cacheStatsEl.textContent = "Cache: indisponível";
-  }
-}
-
-clearCacheBtn.addEventListener("click", async () => {
-  clearCacheBtn.disabled = true;
-  try {
-    await fetch("/api/cache", { method: "DELETE" });
-    await refreshCacheStats();
-    if (selectionMode === "aoi" && currentAoiGeojson) {
-      refreshQuadkeys({ aoi_geojson: currentAoiGeojson });
-    } else if (selectionMode === "country" && countrySelect.value) {
-      refreshQuadkeys({ country: countrySelect.value });
-    }
-  } finally {
-    clearCacheBtn.disabled = false;
-  }
-});
 
 // ================= EXTRACTION & CANCELLATION =================
 function readPreFilters() {
@@ -1453,7 +1454,6 @@ startBtn.addEventListener("click", async () => {
     target_crs: crsSelect.value,
     add_metrics: optAddMetrics.checked,
     clean_geometries: optCleanGeom.checked,
-    use_cache: useCacheCheckbox.checked,
     clip_mode: clipModeSelect.value,
     filters: readPreFilters(),
   };
@@ -1461,7 +1461,7 @@ startBtn.addEventListener("click", async () => {
   if (selectionMode === "aoi") {
     if (!currentAoiGeojson) return;
     payload.aoi_geojson = currentAoiGeojson;
-    payload.label = currentAoiLabel || "Área personalizada (AOI)";
+    payload.label = currentAoiLabel || tr("custom_aoi_label");
   } else {
     if (!countrySelect.value) return;
     payload.country = countrySelect.value;
@@ -1473,15 +1473,15 @@ startBtn.addEventListener("click", async () => {
   startBtn.disabled = true;
   cancelBtn.classList.remove("hidden");
   cancelBtn.disabled = false;
-  cancelBtn.textContent = "Cancelar";
+  cancelBtn.textContent = tr("btn_cancel");
 
   statusPanel.classList.remove("hidden");
   resultActions.classList.add("hidden");
   statusBadge.className = "badge";
-  statusBadge.textContent = "Queued";
+  statusBadge.textContent = translateStatus("queued");
   statusPct.textContent = "0%";
   progressBar.style.width = "0%";
-  logBox.innerHTML = "A iniciar extração...";
+  logBox.innerHTML = tr("starting_extract");
 
   try {
     const res = await fetch("/api/extract", {
@@ -1490,13 +1490,13 @@ startBtn.addEventListener("click", async () => {
       body: JSON.stringify(payload),
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || "Erro ao iniciar tarefa.");
+    if (!res.ok) throw new Error(data.detail || "Error");
     activeJobId = data.job_id;
     pollJob(activeJobId);
   } catch (err) {
     statusBadge.className = "badge failed";
-    statusBadge.textContent = "Error";
-    logBox.textContent = `Falha no pedido: ${err.message}`;
+    statusBadge.textContent = translateStatus("error");
+    logBox.textContent = tr("req_failed", { msg: err.message });
     activeJobId = null;
     cancelBtn.classList.add("hidden");
     updateStartButtonState();
@@ -1506,7 +1506,7 @@ startBtn.addEventListener("click", async () => {
 cancelBtn.addEventListener("click", async () => {
   if (!activeJobId) return;
   cancelBtn.disabled = true;
-  cancelBtn.textContent = "A cancelar...";
+  cancelBtn.textContent = tr("btn_cancelling");
   try {
     await fetch(`/api/jobs/${activeJobId}/cancel`, { method: "POST" });
   } catch (err) {
@@ -1520,11 +1520,12 @@ function pollJob(jobId) {
   pollTimer = setInterval(async () => {
     try {
       const res = await fetch(`/api/jobs/${jobId}`);
+      if (!res.ok) throw new Error("Job ended");
       const job = await res.json();
 
       statusPct.textContent = `${job.progress}%`;
       progressBar.style.width = `${job.progress}%`;
-      statusBadge.textContent = job.status;
+      statusBadge.textContent = translateStatus(job.status);
       statusBadge.className = `badge ${job.status}`;
       logBox.innerHTML = (job.logs || []).map((l) => `<div>${l}</div>`).join("");
       logBox.scrollTop = logBox.scrollHeight;
@@ -1534,23 +1535,20 @@ function pollJob(jobId) {
         activeJobId = null;
         cancelBtn.classList.add("hidden");
         updateStartButtonState();
-        refreshCacheStats();
         loadHistory();
-
-        if (selectionMode === "aoi" && currentAoiGeojson) {
-          refreshQuadkeys({ aoi_geojson: currentAoiGeojson });
-        } else if (selectionMode === "country" && countrySelect.value) {
-          refreshQuadkeys({ country: countrySelect.value });
-        }
 
         if (job.status === "completed" && job.result) {
           const r = job.result;
           const avail = (r.available_sources || ["maxar"]).map((x) => x.toUpperCase()).join("+");
           const bundleNote = r.bundle_layers
-            ? ` • Multi-camada (${r.bundle_layers.length} layers)`
+            ? tr("result_multilayer", { n: r.bundle_layers.length })
             : "";
-          resultStats.textContent =
-            `${r.feature_count.toLocaleString()} edifícios [${avail}] • ${r.resolved_crs}${bundleNote}.`;
+          resultStats.textContent = tr("result_summary", {
+            count: r.feature_count.toLocaleString(),
+            avail,
+            crs: r.resolved_crs,
+            bundle: bundleNote,
+          });
           downloadBtn.href = `/api/jobs/${jobId}/download`;
           resultActions.classList.remove("hidden");
 
@@ -1575,7 +1573,7 @@ function renderHistogram(container, bins, barClass = "") {
     const pct = Math.round((bin.count / maxVal) * 100);
     const col = document.createElement("div");
     col.className = "hist-col";
-    col.title = `${bin.label}: ${bin.count.toLocaleString()} edifícios`;
+    col.title = `${bin.label}: ${tr("hist_bldg_unit", { n: bin.count.toLocaleString() })}`;
     col.innerHTML =
       `<div class="hist-bar-wrap"><div class="hist-bar ${barClass}" style="height:${bin.count > 0 ? Math.max(6, pct) : 2}%"></div></div>` +
       `<span class="hist-lbl">${bin.label}</span>`;
@@ -1623,36 +1621,37 @@ function renderComparisonTable(maxarStats, osmStats) {
     return `<td class="${cls}">${sign}${pct.toFixed(1)}%</td>`;
   };
 
-  const fmtH = (v) => (v != null ? `${v.toFixed(1)}m` : "N/D");
-  const fmtCov = (v) => (v != null ? `${v.toFixed(1)}%` : "N/D");
+  const nd = tr("nd_label");
+  const fmtH = (v) => (v != null ? `${v.toFixed(1)}m` : nd);
+  const fmtCov = (v) => (v != null ? `${v.toFixed(1)}%` : nd);
 
   compareTableBody.innerHTML = `
     <tr>
-      <td>Edifícios</td>
+      <td>${tr("row_buildings")}</td>
       <td>${maxarStats.feature_count.toLocaleString()}</td>
       <td>${osmStats.feature_count.toLocaleString()}</td>
       ${deltaCell(maxarStats.feature_count, osmStats.feature_count)}
     </tr>
     <tr>
-      <td>Área Total</td>
+      <td>${tr("row_total_area")}</td>
       <td>${Math.round(maxarStats.total_area_m2).toLocaleString()} m²</td>
       <td>${Math.round(osmStats.total_area_m2).toLocaleString()} m²</td>
       ${deltaCell(maxarStats.total_area_m2, osmStats.total_area_m2)}
     </tr>
     <tr>
-      <td>Área Média</td>
+      <td>${tr("row_mean_area")}</td>
       <td>${maxarStats.mean_area_m2.toFixed(1)} m²</td>
       <td>${osmStats.mean_area_m2.toFixed(1)} m²</td>
       ${deltaCell(maxarStats.mean_area_m2, osmStats.mean_area_m2)}
     </tr>
     <tr>
-      <td>Ocupação AOI</td>
+      <td>${tr("row_aoi_occ")}</td>
       <td>${fmtCov(maxarStats.building_coverage_pct)}</td>
       <td>${fmtCov(osmStats.building_coverage_pct)}</td>
       ${deltaCell(maxarStats.building_coverage_pct, osmStats.building_coverage_pct)}
     </tr>
     <tr>
-      <td>Altura Média</td>
+      <td>${tr("row_mean_h")}</td>
       <td>${fmtH(maxarStats.mean_height_m)}</td>
       <td>${fmtH(osmStats.mean_height_m)}</td>
       ${deltaCell(maxarStats.mean_height_m, osmStats.mean_height_m)}
@@ -1666,46 +1665,61 @@ function updateKpisForActiveView() {
   const s = getStatsForSource(loadedJob, effSrc);
   if (!s) return;
 
-  urbanSourceBadge.textContent = effSrc === "hybrid" ? "MISTO" : effSrc.toUpperCase();
+  const nd = tr("nd_label");
+  urbanSourceBadge.textContent =
+    effSrc === "hybrid" ? tr("src_hybrid").toUpperCase() : effSrc.toUpperCase();
 
   kpiCount.textContent = s.feature_count.toLocaleString();
   kpiFiltered.textContent =
     s.filtered_out_count > 0
-      ? `${s.filtered_out_count.toLocaleString()} filtrados de ${s.raw_feature_count.toLocaleString()}`
-      : `de ${s.raw_feature_count.toLocaleString()} (${effSrc.toUpperCase()})`;
+      ? tr("kpi_filtered_of", {
+          filtered: s.filtered_out_count.toLocaleString(),
+          raw: s.raw_feature_count.toLocaleString(),
+        })
+      : tr("kpi_of_raw", {
+          raw: s.raw_feature_count.toLocaleString(),
+          src: effSrc.toUpperCase(),
+        });
 
   kpiTotalArea.textContent = `${Math.round(s.total_area_m2).toLocaleString()} m²`;
   kpiTotalKm2.textContent = `${s.total_area_km2.toFixed(3)} km²`;
 
   kpiMeanArea.textContent = `${s.mean_area_m2.toFixed(1)} m²`;
-  kpiMedianArea.textContent = `Mediana: ${s.median_area_m2.toFixed(1)} m²`;
+  kpiMedianArea.textContent = tr("kpi_median", { val: s.median_area_m2.toFixed(1) });
 
   if (s.building_coverage_pct != null) {
     kpiCoverage.textContent = `${s.building_coverage_pct.toFixed(2)}%`;
     kpiAoiArea.textContent = `AOI: ${s.aoi_area_km2.toFixed(3)} km²`;
   } else {
-    kpiCoverage.textContent = "N/D";
-    kpiAoiArea.textContent = "Sem AOI definida";
+    kpiCoverage.textContent = nd;
+    kpiAoiArea.textContent = tr("kpi_no_aoi");
   }
 
   if (s.mean_height_m != null) {
     kpiMeanHeight.textContent = `${s.mean_height_m.toFixed(1)} m`;
-    kpiMaxHeight.textContent = `Máx: ${s.max_height_m.toFixed(1)} m (${s.height_available_pct}%)`;
+    kpiMaxHeight.textContent = tr("kpi_max_h", {
+      val: s.max_height_m.toFixed(1),
+      pct: s.height_available_pct,
+    });
   } else {
-    kpiMeanHeight.textContent = "N/D";
-    kpiMaxHeight.textContent = "Sem dados de altura";
+    kpiMeanHeight.textContent = nd;
+    kpiMaxHeight.textContent = tr("kpi_no_h");
   }
 
   if (effSrc === "osm") {
     const lvls = s.levels_available_count || 0;
-    kpiMeanConf.textContent = lvls > 0 ? `${lvls.toLocaleString()} pisos` : "OSM 100%";
-    kpiConfCov.textContent = lvls > 0 ? "edifícios c/ building:levels" : "geometrias manuais/cadastro";
+    kpiMeanConf.textContent =
+      lvls > 0 ? tr("kpi_osm_levels", { n: lvls.toLocaleString() }) : "OSM 100%";
+    kpiConfCov.textContent =
+      lvls > 0 ? tr("kpi_osm_levels_sub") : tr("kpi_osm_manual_sub");
   } else if (s.mean_confidence != null) {
     kpiMeanConf.textContent = `${(s.mean_confidence * 100).toFixed(1)}%`;
-    kpiConfCov.textContent = `${s.confidence_available_count.toLocaleString()} com score`;
+    kpiConfCov.textContent = tr("kpi_with_score", {
+      n: s.confidence_available_count.toLocaleString(),
+    });
   } else {
-    kpiMeanConf.textContent = "N/D";
-    kpiConfCov.textContent = "Sem scores";
+    kpiMeanConf.textContent = nd;
+    kpiConfCov.textContent = tr("kpi_no_scores");
   }
 
   renderHistogram(histArea, s.area_histogram || []);
@@ -1767,6 +1781,7 @@ function resetOsmGapUi() {
 }
 
 function resetUrbanUi() {
+  lastUrbanData = null;
   urbanStatusMsg.textContent = "";
   urbanResultsBox.classList.add("hidden");
   setSourceData("urban-grid", EMPTY_FC);
@@ -1783,6 +1798,17 @@ reExportSource.addEventListener("change", () => {
   reFormat.disabled = isBundle;
   if (isBundle) reFormat.value = "gpkg";
 });
+
+function renderHybridMetaSummary(hm) {
+  if (!hm) return;
+  hybridMetaSummary.innerHTML = tr("hyb_summary_html", {
+    total: hm.hybrid_total.toLocaleString(),
+    osm: hm.from_osm.toLocaleString(),
+    maxar: hm.from_maxar.toLocaleString(),
+    heights: hm.heights_inherited,
+    blocks: hm.blocks_subdivided,
+  });
+}
 
 function populateAnalysisPanel(job) {
   loadedJob = job;
@@ -1803,7 +1829,7 @@ function populateAnalysisPanel(job) {
 
   anTitle.textContent = job.label || job.country || `Job ${job.job_id}`;
   anSubtitle.textContent = `${job.output_format.toUpperCase()} • ${r.resolved_crs || job.target_crs}`;
-  anUtmBadge.textContent = (r.stats?.utm_crs || r.utm_crs || "UTM");
+  anUtmBadge.textContent = r.stats?.utm_crs || r.utm_crs || "UTM";
 
   const hasMaxar = avail.includes("maxar");
   const hasOsm = avail.includes("osm");
@@ -1828,9 +1854,7 @@ function populateAnalysisPanel(job) {
   // Fallback banner when OSM is absent (allows loading OSM later!)
   if (!hasOsm) {
     osmMissingBanner.classList.remove("hidden");
-    osmFallbackMsg.textContent =
-      r.osm_message ||
-      "OpenStreetMap ainda não foi carregado para esta extração. Podes obtê-lo agora para comparar lado a lado e ativar o modo Misto.";
+    osmFallbackMsg.textContent = r.osm_message || tr("osm_missing_default");
   } else {
     osmMissingBanner.classList.add("hidden");
   }
@@ -1847,19 +1871,14 @@ function populateAnalysisPanel(job) {
       hybOverlap.value = ovPct;
       hybOverlapVal.textContent = `${ovPct}%`;
       hybSubdivide.checked = hm.prefer_subdivided !== false;
-      hybridMetaSummary.innerHTML =
-        `<b>${hm.hybrid_total.toLocaleString()}</b> edifícios: ` +
-        `<span style="color:#86efac">${hm.from_osm.toLocaleString()} OSM</span> + ` +
-        `<span style="color:#7dd3fc">${hm.from_maxar.toLocaleString()} Maxar</span> • ` +
-        `${hm.heights_inherited} alturas herdadas • ${hm.blocks_subdivided} quarteirão(ões) subdividido(s).`;
+      renderHybridMetaSummary(hm);
     }
   } else {
     hybridRulesBox.classList.add("hidden");
   }
 
   // Choose initial active view
-  const initialView =
-    hasHybrid ? "hybrid" : hasOsm ? "osm" : "maxar";
+  const initialView = hasHybrid ? "hybrid" : hasOsm ? "osm" : "maxar";
   activeSourceView = initialView;
   sourceTabs.forEach((b) =>
     b.classList.toggle("active", b.dataset.src === activeSourceView)
@@ -1892,8 +1911,8 @@ function populateAnalysisPanel(job) {
 fetchOsmLaterBtn.addEventListener("click", async () => {
   if (!loadedJob) return;
   fetchOsmLaterBtn.disabled = true;
-  fetchOsmLaterBtn.textContent = "A descarregar OSM (Overpass)...";
-  osmFallbackMsg.textContent = "A consultar OpenStreetMap e construir camada Mista...";
+  fetchOsmLaterBtn.textContent = tr("btn_fetching_osm");
+  osmFallbackMsg.textContent = tr("osm_fetching_msg");
 
   try {
     const res = await fetch(`/api/jobs/${loadedJob.job_id}/fetch-osm`, {
@@ -1906,15 +1925,15 @@ fetchOsmLaterBtn.addEventListener("click", async () => {
       }),
     });
     const updatedJob = await res.json();
-    if (!res.ok) throw new Error(updatedJob.detail || "Erro ao carregar OSM.");
+    if (!res.ok) throw new Error(updatedJob.detail || "OSM error");
 
     await openJobInWorkspace(updatedJob, true);
     loadHistory();
   } catch (err) {
-    osmFallbackMsg.textContent = `Não foi possível obter OSM agora: ${err.message}`;
+    osmFallbackMsg.textContent = tr("osm_fetch_err", { msg: err.message });
   } finally {
     fetchOsmLaterBtn.disabled = false;
-    fetchOsmLaterBtn.textContent = "+ Carregar OSM para esta AOI";
+    fetchOsmLaterBtn.textContent = tr("btn_fetch_osm");
   }
 });
 
@@ -1923,7 +1942,7 @@ async function runReexportOrHybridRecalc(customExportSource = null) {
   if (!loadedJob) return;
   reexportBtn.disabled = true;
   hybRecalcBtn.disabled = true;
-  reexportMsg.textContent = "A processar...";
+  reexportMsg.textContent = tr("processing_msg");
 
   const confPct = parseInt(reMinConf.value, 10) || 0;
   const payload = {
@@ -1952,7 +1971,7 @@ async function runReexportOrHybridRecalc(customExportSource = null) {
       body: JSON.stringify(payload),
     });
     const updatedJob = await res.json();
-    if (!res.ok) throw new Error(updatedJob.detail || "Erro ao re-exportar.");
+    if (!res.ok) throw new Error(updatedJob.detail || "Re-export error");
 
     const prevView = activeSourceView;
     populateAnalysisPanel(updatedJob);
@@ -1967,9 +1986,13 @@ async function runReexportOrHybridRecalc(customExportSource = null) {
     const bundleTxt = updatedJob.result.bundle_layers
       ? ` (${updatedJob.result.bundle_layers.join(", ")})`
       : "";
-    reexportMsg.textContent = `✓ Atualizado: ${updatedJob.output_format.toUpperCase()} • ${updatedJob.result.resolved_crs}${bundleTxt}.`;
+    reexportMsg.textContent = tr("reexport_done", {
+      fmt: updatedJob.output_format.toUpperCase(),
+      crs: updatedJob.result.resolved_crs,
+      bundle: bundleTxt,
+    });
   } catch (err) {
-    reexportMsg.textContent = `Erro: ${err.message}`;
+    reexportMsg.textContent = tr("err_prefix", { msg: err.message });
   } finally {
     reexportBtn.disabled = false;
     hybRecalcBtn.disabled = false;
@@ -1983,22 +2006,25 @@ hybRecalcBtn.addEventListener("click", () => runReexportOrHybridRecalc("hybrid")
 osmCompareBtn.addEventListener("click", async () => {
   if (!loadedJob) return;
   osmCompareBtn.disabled = true;
-  osmCompareBtn.textContent = "A analisar Gap OSM...";
-  osmStatusMsg.textContent = "A cruzar edifícios Maxar vs OpenStreetMap...";
+  osmCompareBtn.textContent = tr("osm_gap_running");
+  osmStatusMsg.textContent = tr("osm_gap_crossing");
 
   try {
     const res = await fetch(`/api/jobs/${loadedJob.job_id}/osm-compare`, { method: "POST" });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || "Erro ao comparar com OSM.");
+    if (!res.ok) throw new Error(data.detail || "OSM compare error");
 
     const s = data.summary;
     osmMissingCount.textContent = s.missing_in_osm_count.toLocaleString();
     osmMappedCount.textContent = s.mapped_in_osm_count.toLocaleString();
-    osmCovPct.textContent = `${s.osm_coverage_pct}% no OSM`;
+    osmCovPct.textContent = tr("osm_cov_pct_lbl", { pct: s.osm_coverage_pct });
     osmRawCount.textContent = s.osm_count.toLocaleString();
     osmMissingDownload.href = `/api/jobs/${loadedJob.job_id}/osm-missing-download`;
     osmResultsBox.classList.remove("hidden");
-    osmStatusMsg.textContent = `Concluído (${s.maxar_count.toLocaleString()} Maxar vs ${s.osm_count.toLocaleString()} OSM).`;
+    osmStatusMsg.textContent = tr("osm_gap_done", {
+      maxar: s.maxar_count.toLocaleString(),
+      osm: s.osm_count.toLocaleString(),
+    });
 
     setSourceData("footprints", data.classified_geojson);
     setSourceData("osm-buildings", data.osm_geojson);
@@ -2008,10 +2034,10 @@ osmCompareBtn.addEventListener("click", async () => {
     colorBySelect.value = "osm_gap";
     applyColorStyling("osm_gap");
   } catch (err) {
-    osmStatusMsg.textContent = `Erro: ${err.message}`;
+    osmStatusMsg.textContent = tr("err_prefix", { msg: err.message });
   } finally {
     osmCompareBtn.disabled = false;
-    osmCompareBtn.textContent = "Detetar Edifícios em Falta no OSM";
+    osmCompareBtn.textContent = tr("osm_gap_btn");
   }
 });
 
@@ -2068,7 +2094,7 @@ function buildUrbanColorExpression(metric) {
 function updateUrbanLegend(metric) {
   if (metric === "io_pct") {
     mapLegend.innerHTML = `
-      <div class="legend-item"><b>Grelha I<sub>o</sub>:</b></div>
+      <div class="legend-item"><b>${tr("leg_grid_io")}</b></div>
       <div class="legend-item"><span class="swatch" style="background:#38bdf8"></span> &lt;5%</div>
       <div class="legend-item"><span class="swatch" style="background:#22c55e"></span> 5–15%</div>
       <div class="legend-item"><span class="swatch" style="background:#f59e0b"></span> 15–35%</div>
@@ -2076,7 +2102,7 @@ function updateUrbanLegend(metric) {
     `;
   } else if (metric === "buildings_per_ha") {
     mapLegend.innerHTML = `
-      <div class="legend-item"><b>Edif./ha:</b></div>
+      <div class="legend-item"><b>${tr("leg_b_ha")}</b></div>
       <div class="legend-item"><span class="swatch" style="background:#38bdf8"></span> &lt;5</div>
       <div class="legend-item"><span class="swatch" style="background:#22c55e"></span> 5–15</div>
       <div class="legend-item"><span class="swatch" style="background:#f59e0b"></span> 15–30</div>
@@ -2084,7 +2110,7 @@ function updateUrbanLegend(metric) {
     `;
   } else if (metric === "volume_per_ha") {
     mapLegend.innerHTML = `
-      <div class="legend-item"><b>Vol. m³/ha:</b></div>
+      <div class="legend-item"><b>${tr("leg_vol_ha")}</b></div>
       <div class="legend-item"><span class="swatch" style="background:#38bdf8"></span> &lt;2.5k</div>
       <div class="legend-item"><span class="swatch" style="background:#22c55e"></span> 2.5–8k</div>
       <div class="legend-item"><span class="swatch" style="background:#f59e0b"></span> 8–20k</div>
@@ -2092,7 +2118,7 @@ function updateUrbanLegend(metric) {
     `;
   } else {
     mapLegend.innerHTML = `
-      <div class="legend-item"><b>Grelha I<sub>u</sub> (FAR):</b></div>
+      <div class="legend-item"><b>${tr("leg_grid_iu")}</b></div>
       <div class="legend-item"><span class="swatch" style="background:#38bdf8"></span> &lt;0.10</div>
       <div class="legend-item"><span class="swatch" style="background:#22c55e"></span> 0.10–0.35</div>
       <div class="legend-item"><span class="swatch" style="background:#f59e0b"></span> 0.35–1.0</div>
@@ -2109,7 +2135,7 @@ function applyUrbanGridVisibilityAndStyle() {
   if (toggleUrbanGrid.checked && sourceCache["urban-grid"].features?.length > 0) {
     updateUrbanLegend(urbanGridMetric.value);
   } else {
-    updateLegend(colorBySelect.value);
+    updateLegend(lastLegendMode || colorBySelect.value);
   }
 }
 
@@ -2120,12 +2146,71 @@ const MORPH_COLORS = {
   large: "#a855f7",
 };
 
+function renderUrbanResults(data) {
+  if (!data || !data.summary) return;
+  const s = data.summary;
+  urbanFabricClass.textContent = `${s.fabric_class} (${s.source.toUpperCase()})`;
+  urbanAreaBadge.textContent = `${s.reference_area_ha.toFixed(2)} ha`;
+  urbanFabricDesc.textContent = s.fabric_description;
+
+  const srcNote =
+    s.area_source === "aoi"
+      ? tr("urb_ref_aoi", { crs: s.utm_crs })
+      : tr("urb_ref_hull", { crs: s.utm_crs });
+  urbanReliability.textContent = tr("urb_reliability_tpl", {
+    pct: s.height_reliability_pct,
+    levels: s.levels_known_count,
+    heights: s.height_known_count,
+    def: s.default_floors,
+    fh: s.floor_height_m,
+    ref: srcNote,
+    cell: s.resolved_cell_size_m,
+    cells: s.grid_cells_count,
+  });
+
+  urbIo.textContent = `${s.io_pct.toFixed(2)}%`;
+  urbIoDec.textContent = tr("urb_index_lbl", { val: s.io_ratio.toFixed(3) });
+  urbIu.textContent = `${s.iu_far.toFixed(3)}`;
+  urbFloors.textContent = tr("urb_mean_floors_tpl", {
+    floors: s.mean_floors.toFixed(1),
+    h: s.mean_height_used_m.toFixed(1),
+  });
+  urbAbc.textContent = `${Math.round(s.total_abc_m2).toLocaleString()} m²`;
+  urbFpSub.textContent = tr("urb_footprint_lbl", {
+    val: Math.round(s.total_footprint_m2).toLocaleString(),
+  });
+  urbBHa.textContent = tr("urb_bha_tpl", { val: s.buildings_per_ha.toFixed(1) });
+  urbVolHa.textContent = tr("urb_volha_tpl", {
+    val: Math.round(s.volume_per_ha).toLocaleString(),
+  });
+
+  urbanMorphBar.innerHTML = "";
+  urbanMorphLegend.innerHTML = "";
+  for (const m of data.morphology || []) {
+    const col = MORPH_COLORS[m.key] || "#38bdf8";
+    if (m.pct > 0) {
+      const seg = document.createElement("div");
+      seg.className = "morph-seg";
+      seg.style.width = `${m.pct}%`;
+      seg.style.background = col;
+      seg.title = `${m.label}: ${m.count} (${m.pct}%)`;
+      urbanMorphBar.appendChild(seg);
+    }
+    const row = document.createElement("div");
+    row.className = "morph-row";
+    row.innerHTML =
+      `<span class="morph-left"><span class="swatch" style="background:${col}"></span>${m.label}</span>` +
+      `<strong>${m.count.toLocaleString()} (${m.pct}%)</strong>`;
+    urbanMorphLegend.appendChild(row);
+  }
+}
+
 urbanRunBtn.addEventListener("click", async () => {
   if (!loadedJob) return;
   const effSrc = getEffectiveSingleSource(activeSourceView);
   urbanRunBtn.disabled = true;
-  urbanRunBtn.textContent = "A calcular densidade...";
-  urbanStatusMsg.textContent = `A calcular indicadores PDM sobre a camada ${effSrc.toUpperCase()}...`;
+  urbanRunBtn.textContent = tr("urban_running");
+  urbanStatusMsg.textContent = tr("urb_running_msg", { src: effSrc.toUpperCase() });
 
   const payload = {
     source: effSrc,
@@ -2141,73 +2226,55 @@ urbanRunBtn.addEventListener("click", async () => {
       body: JSON.stringify(payload),
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || "Falha no cálculo urbanístico.");
+    if (!res.ok) throw new Error(data.detail || "Urban density error");
 
-    const s = data.summary;
-    urbanFabricClass.textContent = `${s.fabric_class} (${s.source.toUpperCase()})`;
-    urbanAreaBadge.textContent = `${s.reference_area_ha.toFixed(2)} ha`;
-    urbanFabricDesc.textContent = s.fabric_description;
-
-    const srcNote =
-      s.area_source === "aoi"
-        ? `Ref.: AOI (${s.utm_crs}).`
-        : `Sem AOI — envolvente convexa (${s.utm_crs}).`;
-    urbanReliability.textContent =
-      `Fiabilidade (${s.height_reliability_pct}% observados): ${s.levels_known_count} c/ pisos reais OSM, ` +
-      `${s.height_known_count} c/ altura satélite, restantes c/ ${s.default_floors} piso(s) × ${s.floor_height_m}m. ` +
-      `${srcNote} Grelha ${s.resolved_cell_size_m}m (${s.grid_cells_count} células).`;
-
-    urbIo.textContent = `${s.io_pct.toFixed(2)}%`;
-    urbIoDec.textContent = `Índice: ${s.io_ratio.toFixed(3)}`;
-    urbIu.textContent = `${s.iu_far.toFixed(3)}`;
-    urbFloors.textContent = `Média: ${s.mean_floors.toFixed(1)} pisos (${s.mean_height_used_m.toFixed(1)}m)`;
-    urbAbc.textContent = `${Math.round(s.total_abc_m2).toLocaleString()} m²`;
-    urbFpSub.textContent = `Implantação: ${Math.round(s.total_footprint_m2).toLocaleString()} m²`;
-    urbBHa.textContent = `${s.buildings_per_ha.toFixed(1)} edif./ha`;
-    urbVolHa.textContent = `Vol: ${Math.round(s.volume_per_ha).toLocaleString()} m³/ha`;
-
-    urbanMorphBar.innerHTML = "";
-    urbanMorphLegend.innerHTML = "";
-    for (const m of data.morphology || []) {
-      const col = MORPH_COLORS[m.key] || "#38bdf8";
-      if (m.pct > 0) {
-        const seg = document.createElement("div");
-        seg.className = "morph-seg";
-        seg.style.width = `${m.pct}%`;
-        seg.style.background = col;
-        seg.title = `${m.label}: ${m.count} (${m.pct}%)`;
-        urbanMorphBar.appendChild(seg);
-      }
-      const row = document.createElement("div");
-      row.className = "morph-row";
-      row.innerHTML =
-        `<span class="morph-left"><span class="swatch" style="background:${col}"></span>${m.label}</span>` +
-        `<strong>${m.count.toLocaleString()} (${m.pct}%)</strong>`;
-      urbanMorphLegend.appendChild(row);
-    }
+    lastUrbanData = data;
+    renderUrbanResults(data);
 
     urbDlGpkg.href = `/api/jobs/${loadedJob.job_id}/urban-density-download?fmt=gpkg`;
     urbDlGeojson.href = `/api/jobs/${loadedJob.job_id}/urban-density-download?fmt=geojson`;
     urbDlCsv.href = `/api/jobs/${loadedJob.job_id}/urban-density-download?fmt=csv`;
 
     urbanResultsBox.classList.remove("hidden");
-    urbanStatusMsg.textContent = `✓ Grelha ${s.source.toUpperCase()} pronta (também incluída no Pacote .GPKG Completo!).`;
+    urbanStatusMsg.textContent = tr("urb_ready_msg", {
+      src: data.summary.source.toUpperCase(),
+    });
 
     setSourceData("urban-grid", data.grid_geojson);
     toggleUrbanGrid.checked = true;
     applyUrbanGridVisibilityAndStyle();
   } catch (err) {
-    urbanStatusMsg.textContent = `Erro: ${err.message}`;
+    urbanStatusMsg.textContent = tr("err_prefix", { msg: err.message });
   } finally {
     urbanRunBtn.disabled = false;
-    urbanRunBtn.textContent = "Calcular Densidade Urbanística";
+    urbanRunBtn.textContent = tr("urban_run");
   }
 });
 
 toggleUrbanGrid.addEventListener("change", applyUrbanGridVisibilityAndStyle);
 urbanGridMetric.addEventListener("change", applyUrbanGridVisibilityAndStyle);
 
-// ================= PERSISTENT HISTORY =================
+// ================= EPHEMERAL PRIVATE SESSION =================
+function resetWorkspaceData() {
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+  activeJobId = null;
+  loadedJob = null;
+  lastUrbanData = null;
+  previewCache = { maxar: null, osm: null, hybrid: null };
+  setSourceData("footprints", EMPTY_FC);
+  setSourceData("osm-buildings", EMPTY_FC);
+  setSourceData("urban-grid", EMPTY_FC);
+  setSwipeActive(false);
+  cancelBtn.classList.add("hidden");
+  statusPanel.classList.add("hidden");
+  analysisEmpty.classList.remove("hidden");
+  analysisContent.classList.add("hidden");
+  updateStartButtonState();
+}
+
 async function loadHistory() {
   try {
     const res = await fetch("/api/jobs");
@@ -2217,38 +2284,40 @@ async function loadHistory() {
 
     historyList.innerHTML = "";
     if (list.length === 0) {
-      historyList.innerHTML = `<div class="panel empty-state"><span class="hint">Ainda não existem extrações guardadas.</span></div>`;
+      historyList.innerHTML = `<div class="panel empty-state"><span class="hint">${tr("session_empty")}</span></div>`;
       return;
     }
+
+    const locale = typeof window.getLocale === "function" ? window.getLocale() : "pt-PT";
 
     for (const item of list) {
       const card = document.createElement("div");
       card.className = `history-card${loadedJob && loadedJob.job_id === item.job_id ? " active-card" : ""}`;
 
       const dt = item.created_at
-        ? new Date(item.created_at).toLocaleString("pt-PT", { dateStyle: "short", timeStyle: "short" })
+        ? new Date(item.created_at).toLocaleString(locale, { dateStyle: "short", timeStyle: "short" })
         : "";
       const avail = (item.result?.available_sources || [item.data_source || "maxar"])
         .map((s) => s.toUpperCase())
         .join("+");
       const countTxt = item.result
-        ? `${item.result.feature_count.toLocaleString()} edifícios`
-        : item.message || item.status;
+        ? tr("hist_bldg_unit", { n: item.result.feature_count.toLocaleString() })
+        : item.message || translateStatus(item.status);
       const crsTxt = item.resolved_crs || item.target_crs || "";
 
       card.innerHTML = `
         <div class="panel-row-between">
           <span class="history-title">${item.label || item.job_id}</span>
-          <span class="badge ${item.status}">${item.status}</span>
+          <span class="badge ${item.status}">${translateStatus(item.status)}</span>
         </div>
         <div class="history-meta">
           ${dt} • ${avail} • ${(item.output_format || "").toUpperCase()} (${crsTxt})<br>
           ${countTxt}
         </div>
         <div class="history-actions">
-          ${item.status === "completed" ? `<button type="button" class="btn-open">Abrir</button>` : ""}
-          ${item.status === "completed" ? `<a href="/api/jobs/${item.job_id}/download" download>Descarregar</a>` : ""}
-          <button type="button" class="btn-del" title="Apagar">🗑</button>
+          ${item.status === "completed" ? `<button type="button" class="btn-open">${tr("btn_open")}</button>` : ""}
+          ${item.status === "completed" ? `<a href="/api/jobs/${item.job_id}/download" download>${tr("btn_download")}</a>` : ""}
+          <button type="button" class="btn-del" title="${tr("btn_delete_title")}">🗑</button>
         </div>
       `;
 
@@ -2256,6 +2325,10 @@ async function loadHistory() {
       if (openBtn) {
         openBtn.addEventListener("click", async () => {
           const fullRes = await fetch(`/api/jobs/${item.job_id}`);
+          if (!fullRes.ok) {
+            loadHistory();
+            return;
+          }
           const fullJob = await fullRes.json();
           await openJobInWorkspace(fullJob, true);
         });
@@ -2265,14 +2338,7 @@ async function loadHistory() {
       delBtn.addEventListener("click", async () => {
         await fetch(`/api/jobs/${item.job_id}`, { method: "DELETE" });
         if (loadedJob && loadedJob.job_id === item.job_id) {
-          loadedJob = null;
-          previewCache = { maxar: null, osm: null, hybrid: null };
-          setSourceData("footprints", EMPTY_FC);
-          setSourceData("osm-buildings", EMPTY_FC);
-          setSourceData("urban-grid", EMPTY_FC);
-          setSwipeActive(false);
-          analysisEmpty.classList.remove("hidden");
-          analysisContent.classList.add("hidden");
+          resetWorkspaceData();
         }
         loadHistory();
       });
@@ -2280,11 +2346,29 @@ async function loadHistory() {
       historyList.appendChild(card);
     }
   } catch (err) {
-    historyList.innerHTML = `<div class="hint">Erro ao carregar histórico: ${err.message}</div>`;
+    historyList.innerHTML = `<div class="hint">${tr("session_err", { msg: err.message })}</div>`;
   }
 }
 
 refreshHistoryBtn.addEventListener("click", loadHistory);
+
+if (clearSessionBtn) {
+  clearSessionBtn.addEventListener("click", async () => {
+    clearSessionBtn.disabled = true;
+    clearSessionBtn.textContent = tr("session_clearing");
+    try {
+      await fetch("/api/session/clear", { method: "DELETE" });
+      resetWorkspaceData();
+      historyCountBadge.textContent = "0";
+      historyList.innerHTML = `<div class="panel empty-state"><span class="hint">${tr("session_cleared")}</span></div>`;
+    } catch (err) {
+      historyList.innerHTML = `<div class="hint">${tr("err_prefix", { msg: err.message })}</div>`;
+    } finally {
+      clearSessionBtn.disabled = false;
+      clearSessionBtn.textContent = tr("btn_clear_my_data");
+    }
+  });
+}
 
 async function loadAllPreviewsForJob(job, fitBounds = true) {
   previewCache = { maxar: null, osm: null, hybrid: null };
@@ -2336,6 +2420,8 @@ function applyColorStyling(mode) {
 }
 
 function updateLegend(mode) {
+  lastLegendMode = mode || "uniform";
+  const nd = tr("nd_label");
   if (mode === "source" || mode === "both_overlay" || mode === "swipe_dual") {
     mapLegend.innerHTML = `
       <div class="legend-item"><span class="swatch" style="background:#22c55e"></span> OpenStreetMap (OSM)</div>
@@ -2344,7 +2430,7 @@ function updateLegend(mode) {
     `;
   } else if (mode === "height") {
     mapLegend.innerHTML = `
-      <div class="legend-item"><span class="swatch" style="background:#64748b"></span> N/D</div>
+      <div class="legend-item"><span class="swatch" style="background:#64748b"></span> ${nd}</div>
       <div class="legend-item"><span class="swatch" style="background:#38bdf8"></span> &lt;5m</div>
       <div class="legend-item"><span class="swatch" style="background:#22c55e"></span> 5–10m</div>
       <div class="legend-item"><span class="swatch" style="background:#f59e0b"></span> 10–20m</div>
@@ -2359,7 +2445,7 @@ function updateLegend(mode) {
     `;
   } else if (mode === "confidence") {
     mapLegend.innerHTML = `
-      <div class="legend-item"><span class="swatch" style="background:#64748b"></span> N/D</div>
+      <div class="legend-item"><span class="swatch" style="background:#64748b"></span> ${nd}</div>
       <div class="legend-item"><span class="swatch" style="background:#ef4444"></span> &lt;70%</div>
       <div class="legend-item"><span class="swatch" style="background:#f59e0b"></span> 70–85%</div>
       <div class="legend-item"><span class="swatch" style="background:#38bdf8"></span> 85–95%</div>
@@ -2367,16 +2453,15 @@ function updateLegend(mode) {
     `;
   } else if (mode === "osm_gap") {
     mapLegend.innerHTML = `
-      <div class="legend-item"><span class="swatch" style="background:#ef4444"></span> Em falta no OSM</div>
-      <div class="legend-item"><span class="swatch" style="background:#22c55e"></span> Já mapeado no OSM</div>
-      <div class="legend-item"><span class="swatch" style="border:2px solid #fff;background:transparent"></span> Contorno OSM</div>
+      <div class="legend-item"><span class="swatch" style="background:#ef4444"></span> ${tr("leg_missing_osm")}</div>
+      <div class="legend-item"><span class="swatch" style="background:#22c55e"></span> ${tr("leg_mapped_osm")}</div>
+      <div class="legend-item"><span class="swatch" style="border:2px solid #fff;background:transparent"></span> ${tr("leg_outline_osm")}</div>
     `;
   } else {
     mapLegend.innerHTML = `
       <div class="legend-item"><span class="swatch swatch-aoi"></span> AOI</div>
       <div class="legend-item"><span class="swatch swatch-qk"></span> QuadKey</div>
-      <div class="legend-item"><span class="swatch swatch-qk-cached"></span> Cache</div>
-      <div class="legend-item"><span class="swatch swatch-bldg"></span> Edifícios</div>
+      <div class="legend-item"><span class="swatch swatch-bldg"></span> ${tr("leg_buildings")}</div>
     `;
   }
 }
@@ -2441,101 +2526,32 @@ guideModal.addEventListener("click", (e) => {
 });
 
 // ================= INTERACTIVE STARTUP TUTORIAL (AUTO-STARTS EVERY RUN) =================
-const TUTORIAL_STEPS = [
-  {
-    title: "Bem-vindo ao Maxar + OSM Studio (v4.0)",
-    target: null,
-    tab: "extract",
-    body: `
-      <p>Plataforma GIS 3D com <b>Modelo Dual Não-Destrutivo</b>: preserva na íntegra tanto os edifícios <b>Maxar/Microsoft ML</b> como os do <b>OpenStreetMap</b> — 100% sem API keys.</p>
-      <ul>
-        <li><b>1. Extrair:</b> define uma AOI e extrai Maxar + OSM em simultâneo (com fallback automático para Maxar se a Overpass falhar).</li>
-        <li><b>2. Comparar &amp; Fundir:</b> alterna entre <b>Maxar</b>, <b>OSM</b>, <b>Ambos</b> e <b>Misto</b>, e usa a <b>Cortina OSM ⇄ Maxar</b>.</li>
-        <li><b>3. Analisar &amp; Exportar:</b> calcula <b>Densidade Urbanística (I<sub>o</sub>/I<sub>u</sub>)</b> com pisos reais OSM e exporta um <b>.GPKG multi-camada</b> para QGIS.</li>
-      </ul>
-      <p class="hint">Usa as setas <b>← / →</b> do teclado ou os botões abaixo para percorrer o tutorial.</p>
-    `,
-  },
-  {
-    title: "Passo 1 — Selecionar Área de Interesse (AOI)",
-    target: "#panel-aoi",
-    tab: "extract",
-    body: `
-      <p>Escolhe exatamente a tua zona de estudo:</p>
-      <ul>
-        <li><b>Nominatim / OSM:</b> escreve um concelho ou freguesia (ex: <i>Coimbra</i>) para carregar o limite administrativo oficial.</li>
-        <li><b>Desenhar no Mapa:</b> clica em <i>▭ Retângulo</i> ou <i>⬠ Polígono</i> sobre a imagem de satélite.</li>
-        <li><b>Upload:</b> carrega <code>.geojson</code>, <code>.gpkg</code>, <code>.kml</code> ou Shapefile <code>.zip</code> com modo <b>Clip</b> exato.</li>
-      </ul>
-    `,
-  },
-  {
-    title: "Passo 2 — Fonte Dual (Misto), Filtros e Pacote .GPKG",
-    target: "#panel-export",
-    tab: "extract",
-    body: `
-      <p>No seletor <b>Fonte de Dados</b> escolhe <b>Misto (Maxar + OSM)</b>, <b>Só Maxar</b> ou <b>Só OSM</b>:</p>
-      <ul>
-        <li>No modo <b>Misto</b>, se a área exceder ~20 km ou a Overpass estiver offline, a extração continua normalmente com <b>Só Maxar</b> e podes carregar o OSM mais tarde na aba Análise.</li>
-        <li>Escolhe <code>EPSG:3763</code> (PT-TM06), <code>UTM Automático</code> ou <code>WGS84</code> e exporta em 6 formatos GIS (no <code>.gpkg</code> ficam logo todas as camadas!).</li>
-      </ul>
-    `,
-  },
-  {
-    title: "Passo 3 — Mapa WebGL 3D & Cortina OSM ⇄ Maxar",
-    target: "#map-toolbar",
-    tab: "extract",
-    body: `
-      <p>A barra no topo direito permite inspecionar qualidade visualmente:</p>
-      <ul>
-        <li><b>Cortina:</b> ativa o modo <b>OSM ⇄ Maxar</b> para arrastar o divisor e comparar diretamente geometrias OSM (verde) vs Maxar (azul) em 2D ou 3D — ou <b>Satélite ⇄ Ativo</b>.</li>
-        <li><b>3D:</b> extrude edifícios usando pisos reais do OSM (<code>building:levels</code>) ou altura satélite Maxar.</li>
-        <li><b>📏 Dist. / 📐 Área &amp; Cor:</b> mede no terreno e colore por <i>Fonte</i>, <i>Altura</i>, <i>Área</i>, <i>Confiança</i> ou <i>OSM Gap</i>.</li>
-      </ul>
-    `,
-  },
-  {
-    title: "Passo 4 — Alternar Fontes, Densidade PDM & Multi-Camada",
-    target: "#view-analysis",
-    tab: "analysis",
-    body: `
-      <p>Na aba <b>Análise</b> tens controlo completo sobre os dois datasets:</p>
-      <ul>
-        <li><b>Alternador [Maxar | OSM | Ambos | Misto]:</b> vê a tabela comparativa <b>Δ%</b> e ajusta as regras da fusão mista (incluindo deteção de quarteirões OSM).</li>
-        <li><b>Densidade Urbanística (PDM):</b> calcula <b>I<sub>o</sub></b>, <b>I<sub>u</sub>/FAR</b>, <b>ABC</b> e <b>grelha 1 ha</b> sobre a fonte que escolheres.</li>
-        <li><b>📦 Pacote .GPKG Completo:</b> baixa num único ficheiro QGIS todas as camadas (Maxar, OSM, Misto, Grelha PDM e AOI).</li>
-      </ul>
-    `,
-  },
-  {
-    title: "Passo 5 — Histórico SQLite & Documentação (?)",
-    target: "#open-guide-btn",
-    tab: "history",
-    body: `
-      <p>Todas as extrações ficam guardadas em <b>SQLite</b> com ambas as camadas preservadas.</p>
-      <ul>
-        <li>Passa o rato ou clica em qualquer ícone <b>?</b> azul ao lado das opções para ler a documentação técnica.</li>
-        <li>Clica em <b>📖 Guia</b> para consultar fórmulas e regras de fusão, ou em <b>? Tutorial</b> para rever este guia.</li>
-      </ul>
-    `,
-  },
-];
-
 let tutorialIndex = 0;
 let tutorialOpen = false;
 
+function getActiveTutorialSteps() {
+  return typeof window.getTutorialSteps === "function" ? window.getTutorialSteps() : [];
+}
+
 function positionTutorialStep() {
-  const step = TUTORIAL_STEPS[tutorialIndex];
-  tutorialStepBadge.textContent = `Passo ${tutorialIndex + 1} de ${TUTORIAL_STEPS.length}`;
+  const steps = getActiveTutorialSteps();
+  if (!steps.length) return;
+  tutorialIndex = Math.max(0, Math.min(steps.length - 1, tutorialIndex));
+  const step = steps[tutorialIndex];
+
+  tutorialStepBadge.textContent = tr("tut_step_badge", {
+    n: tutorialIndex + 1,
+    total: steps.length,
+  });
   tutorialTitle.textContent = step.title;
   tutorialBody.innerHTML = step.body;
 
   tutorialPrevBtn.disabled = tutorialIndex === 0;
   tutorialNextBtn.textContent =
-    tutorialIndex === TUTORIAL_STEPS.length - 1 ? "Começar a usar ✓" : "Seguinte →";
+    tutorialIndex === steps.length - 1 ? tr("tut_done") : tr("tut_next");
 
   tutorialDots.innerHTML = "";
-  TUTORIAL_STEPS.forEach((_, idx) => {
+  steps.forEach((_, idx) => {
     const dot = document.createElement("span");
     dot.className = `tut-dot${idx === tutorialIndex ? " active" : ""}`;
     dot.addEventListener("click", () => goToTutorialStep(idx));
@@ -2583,8 +2599,10 @@ function positionTutorialStep() {
 }
 
 function goToTutorialStep(idx) {
-  tutorialIndex = Math.max(0, Math.min(TUTORIAL_STEPS.length - 1, idx));
-  const step = TUTORIAL_STEPS[tutorialIndex];
+  const steps = getActiveTutorialSteps();
+  if (!steps.length) return;
+  tutorialIndex = Math.max(0, Math.min(steps.length - 1, idx));
+  const step = steps[tutorialIndex];
   if (step.tab) switchMainTab(step.tab);
   requestAnimationFrame(positionTutorialStep);
 }
@@ -2607,7 +2625,8 @@ openTutorialBtn.addEventListener("click", startTutorial);
 tutorialSkipBtn.addEventListener("click", closeTutorial);
 tutorialPrevBtn.addEventListener("click", () => goToTutorialStep(tutorialIndex - 1));
 tutorialNextBtn.addEventListener("click", () => {
-  if (tutorialIndex >= TUTORIAL_STEPS.length - 1) closeTutorial();
+  const steps = getActiveTutorialSteps();
+  if (tutorialIndex >= steps.length - 1) closeTutorial();
   else goToTutorialStep(tutorialIndex + 1);
 });
 
@@ -2629,8 +2648,9 @@ window.addEventListener("keydown", (e) => {
     return;
   }
   if (tutorialOpen) {
+    const steps = getActiveTutorialSteps();
     if (e.key === "ArrowRight") {
-      if (tutorialIndex < TUTORIAL_STEPS.length - 1) goToTutorialStep(tutorialIndex + 1);
+      if (tutorialIndex < steps.length - 1) goToTutorialStep(tutorialIndex + 1);
       else closeTutorial();
     } else if (e.key === "ArrowLeft") {
       if (tutorialIndex > 0) goToTutorialStep(tutorialIndex - 1);
@@ -2640,11 +2660,58 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
+// ================= LIVE LANGUAGE SWITCH RE-RENDER =================
+window.onLanguageChanged = () => {
+  if (currentAoiGeojson && currentAoiLabel) {
+    aoiSummaryText.textContent = `${tr("aoi_active_prefix")}: ${currentAoiLabel}`;
+  }
+  if (lastQuadkeySummary) {
+    renderQuadkeySummary(lastQuadkeySummary);
+  }
+  if (isSwipeActive) {
+    applySwipeVisualState();
+  }
+  if (toggleUrbanGrid.checked && sourceCache["urban-grid"].features?.length > 0) {
+    updateUrbanLegend(urbanGridMetric.value);
+  } else {
+    updateLegend(lastLegendMode || colorBySelect.value);
+  }
+  if (loadedJob && loadedJob.result) {
+    const mStats = getStatsForSource(loadedJob, "maxar");
+    const oStats = getStatsForSource(loadedJob, "osm");
+    renderComparisonTable(mStats, oStats);
+    if (loadedJob.result.hybrid_meta) {
+      renderHybridMetaSummary(loadedJob.result.hybrid_meta);
+    }
+    updateKpisForActiveView();
+    if (!getAvailableSources(loadedJob).includes("osm") && !loadedJob.result.osm_message) {
+      osmFallbackMsg.textContent = tr("osm_missing_default");
+    }
+  }
+  if (lastUrbanData) {
+    renderUrbanResults(lastUrbanData);
+  }
+  if (interactionMode === "draw_rect") {
+    modeBannerText.textContent = interactionPts.length === 0 ? tr("banner_rect_1") : tr("banner_rect_2");
+  } else if (interactionMode === "draw_poly") {
+    modeBannerText.textContent = tr("banner_poly");
+  } else if (interactionMode === "measure_dist") {
+    modeBannerText.textContent = tr("banner_dist");
+  } else if (interactionMode === "measure_area") {
+    modeBannerText.textContent = tr("banner_area");
+  }
+  if (tutorialOpen) {
+    positionTutorialStep();
+  }
+  loadHistory();
+};
+
 // ================= INIT =================
 loadCountries();
-refreshCacheStats();
 loadHistory();
+updateLegend("uniform");
 updateStartButtonState();
 
 // Launch interactive onboarding tutorial automatically on every startup
 setTimeout(startTutorial, 250);
+

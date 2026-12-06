@@ -20,11 +20,11 @@
           <div class="brand-icon">◈</div>
           <div>
             <h1>Maxar + OSM Studio</h1>
-            <p>Dual-Source 3D GIS &amp; Urban • v4.0</p>
+            <p data-i18n="brand_sub">Dual-Source 3D GIS &amp; Urban • v4.1</p>
           </div>
         </div>
         <div class="brand-actions">
-          <select id="languageSelect" class="lang-select" aria-label="Selecionar idioma">
+          <select id="languageSelect" class="lang-select" aria-label="Language">
             <option value="pt">PT</option>
             <option value="es">ES</option>
             <option value="en">EN</option>
@@ -34,10 +34,10 @@
             <option value="no">NO</option>
             <option value="zh">中文</option>
           </select>
-          <button id="open-guide-btn" class="btn-header" type="button" data-i18n="btn_guide" title="Abrir Guia de Referência das Opções">
+          <button id="open-guide-btn" class="btn-header" type="button" data-i18n="btn_guide">
             📖 Guia
           </button>
-          <button id="open-tutorial-btn" class="btn-header btn-header-accent" type="button" data-i18n="btn_tutorial" title="Iniciar Tutorial Interativo">
+          <button id="open-tutorial-btn" class="btn-header btn-header-accent" type="button" data-i18n="btn_tutorial">
             ? Tutorial
           </button>
         </div>
@@ -52,17 +52,17 @@
           Análise
         </button>
         <button id="nav-history" class="nav-tab" data-tab="history">
-          <span data-i18n="nav_history">Histórico</span> <span id="history-count" class="pill-count">0</span>
+          <span data-i18n="nav_session">Sessão</span> <span id="history-count" class="pill-count">0</span>
         </button>
       </nav>
 
       <!-- ================= TAB 1: EXTRACT ================= -->
       <div id="view-extract" class="tab-view">
         <div class="segmented-control">
-          <button id="tab-aoi" class="seg-btn active" data-mode="aoi">
+          <button id="tab-aoi" class="seg-btn active" data-mode="aoi" data-i18n="tab_aoi">
             Área (AOI)
           </button>
-          <button id="tab-country" class="seg-btn" data-mode="country">
+          <button id="tab-country" class="seg-btn" data-mode="country" data-i18n="tab_country">
             País Inteiro
           </button>
         </div>
@@ -70,44 +70,45 @@
         <!-- AOI Mode -->
         <section id="panel-aoi" class="panel">
           <div class="label-row">
-            <label for="place-search">1. Pesquisar Local (Nominatim / OSM)</label>
-            <button type="button" class="help-tip" data-tip="Pesquisa qualquer cidade, concelho, freguesia ou localidade no OpenStreetMap (Nominatim) e carrega automaticamente o limite administrativo (polígono) como Área de Interesse (AOI).">?</button>
+            <label for="place-search" data-i18n="place_search_lbl">1. Pesquisar Local (Nominatim / OSM)</label>
+            <button type="button" class="help-tip" data-i18n-tip="tip_nominatim" data-tip="">?</button>
           </div>
           <div class="input-row">
             <input
               id="place-search"
               type="text"
+              data-i18n-ph="place_search_ph"
               placeholder="Ex: Coimbra, Freguesia de Benfica, Porto..."
               autocomplete="off"
             />
-            <button id="place-search-btn" class="btn-secondary" type="button">
+            <button id="place-search-btn" class="btn-secondary" type="button" data-i18n="btn_search">
               Buscar
             </button>
           </div>
           <div id="geocode-results" class="geocode-results hidden"></div>
 
           <div class="label-row mt">
-            <label>2. Desenhar no Mapa</label>
-            <button type="button" class="help-tip" data-tip="Desenha diretamente sobre o mapa WebGL: Retângulo (2 cliques nos cantos opostos) ou Polígono livre (clica nos vértices e faz duplo clique ou Enter para fechar). Esc cancela.">?</button>
+            <label data-i18n="draw_lbl">2. Desenhar no Mapa</label>
+            <button type="button" class="help-tip" data-i18n-tip="tip_draw" data-tip="">?</button>
           </div>
           <div class="tool-row">
-            <button id="draw-rect-btn" class="btn-tool" type="button">
+            <button id="draw-rect-btn" class="btn-tool" type="button" data-i18n="btn_rect">
               ▭ Retângulo
             </button>
-            <button id="draw-poly-btn" class="btn-tool" type="button">
+            <button id="draw-poly-btn" class="btn-tool" type="button" data-i18n="btn_poly">
               ⬠ Polígono
             </button>
-            <button id="clear-aoi-btn" class="btn-tool btn-danger-ghost" type="button">
+            <button id="clear-aoi-btn" class="btn-tool btn-danger-ghost" type="button" data-i18n="btn_clear">
               ✕ Limpar
             </button>
           </div>
 
           <div class="label-row mt">
-            <label for="aoi-file-input">3. Ou Carregar Limite</label>
-            <button type="button" class="help-tip" data-tip="Importa um limite geográfico do teu computador (.geojson, .gpkg, .kml ou Shapefile comprimido em .zip). A projeção é convertida automaticamente para EPSG:4326.">?</button>
+            <label for="aoi-file-input" data-i18n="upload_lbl">3. Ou Carregar Limite</label>
+            <button type="button" class="help-tip" data-i18n-tip="tip_upload" data-tip="">?</button>
           </div>
           <label class="file-drop" for="aoi-file-input">
-            <span id="aoi-file-label">Selecionar .geojson, .gpkg, .kml ou .zip</span>
+            <span id="aoi-file-label" data-i18n="upload_drop">Selecionar .geojson, .gpkg, .kml ou .zip</span>
             <input
               id="aoi-file-input"
               type="file"
@@ -117,43 +118,45 @@
           </label>
 
           <div id="aoi-active-box" class="aoi-active hidden">
-            <span id="aoi-summary-text">AOI ativa</span>
+            <span id="aoi-summary-text">AOI</span>
           </div>
 
           <div class="label-row mt">
-            <label for="clip-mode">Modo de Recorte Espacial</label>
-            <button type="button" class="help-tip" data-tip="• Clip: recorta exatamente a geometria dos edifícios na fronteira da AOI (recomendado para índices de ocupação rigorosos).&#10;• Intersects: mantém edifícios inteiros que toquem a AOI.&#10;• Centroid: inclui apenas edifícios cujo centro geométrico esteja dentro da AOI.">?</button>
+            <label for="clip-mode" data-i18n="clip_mode_lbl">Modo de Recorte Espacial</label>
+            <button type="button" class="help-tip" data-i18n-tip="tip_clip" data-tip="">?</button>
           </div>
           <select id="clip-mode">
-            <option value="clip" selected>Recorte exato pelo polígono (Clip)</option>
-            <option value="intersects">Edifícios inteiros que tocam a AOI</option>
-            <option value="centroid">Apenas edifícios com centroide na AOI</option>
+            <option value="clip" selected data-i18n="clip_clip">Recorte exato pelo polígono (Clip)</option>
+            <option value="intersects" data-i18n="clip_intersects">Edifícios inteiros que tocam a AOI</option>
+            <option value="centroid" data-i18n="clip_centroid">Apenas edifícios com centroide na AOI</option>
           </select>
         </section>
 
         <!-- Country Mode -->
         <section id="panel-country" class="panel hidden">
           <div class="label-row">
-            <label for="country-search">País / Região</label>
-            <button type="button" class="help-tip" data-tip="Extrai diretamente do índice global Microsoft/Maxar. Para países inteiros o modo OSM é desativado automaticamente devido ao limite da Overpass API.">?</button>
+            <label for="country-search" data-i18n="country_lbl">País / Região</label>
+            <button type="button" class="help-tip" data-i18n-tip="tip_country" data-tip="">?</button>
           </div>
           <input
             id="country-search"
             type="text"
+            data-i18n-ph="country_ph"
             placeholder="Pesquisar país (ex: Portugal)..."
             autocomplete="off"
           />
           <select id="country-select" size="5"></select>
-          <div id="country-info" class="hint">A carregar regiões disponíveis...</div>
+          <div id="country-info" class="hint" data-i18n="loading_regions">A carregar regiões disponíveis...</div>
 
           <div class="label-row mt">
-            <label for="max-tiles">Limite de Tiles (opcional)</label>
-            <button type="button" class="help-tip" data-tip="Limita o número máximo de tiles QuadKey a descarregar (útil para testes rápidos). Deixa vazio para extrair o país inteiro.">?</button>
+            <label for="max-tiles" data-i18n="max_tiles_lbl">Limite de Tiles (opcional)</label>
+            <button type="button" class="help-tip" data-i18n-tip="tip_max_tiles" data-tip="">?</button>
           </div>
           <input
             id="max-tiles"
             type="number"
             min="1"
+            data-i18n-ph="max_tiles_ph"
             placeholder="Vazio = todos os tiles"
             value="2"
           />
@@ -163,15 +166,15 @@
         <section id="quadkey-panel" class="panel hidden">
           <div class="panel-row-between">
             <div class="label-row">
-              <label>Grelha QuadKey</label>
-              <button type="button" class="help-tip" data-tip="O dataset da Microsoft está particionado em quadrículas Bing Maps (QuadKeys). Verde = tile já em cache local (download instantâneo); Azul = tile remoto a descarregar.">?</button>
+              <label data-i18n="quadkey_lbl">Grelha QuadKey</label>
+              <button type="button" class="help-tip" data-i18n-tip="tip_quadkeys" data-tip="">?</button>
             </div>
             <label class="checkbox-inline">
               <input id="toggle-quadkeys" type="checkbox" checked />
-              <span>Mostrar no mapa</span>
+              <span data-i18n="show_on_map">Mostrar no mapa</span>
             </label>
           </div>
-          <div id="quadkey-summary" class="estimate-card">
+          <div id="quadkey-summary" class="estimate-card" data-i18n="quadkey_empty_hint">
             Seleciona uma área para calcular os tiles.
           </div>
         </section>
@@ -179,26 +182,26 @@
         <!-- Pre-extraction Attribute Filters -->
         <details id="panel-filters" class="panel collapsible">
           <summary>
-            <span>Filtros de Atributos (Área, Confiança, Altura)</span>
-            <button type="button" class="help-tip" data-tip="Filtra edifícios antes da exportação. Ex: Área Mín. 15 m² ajuda a eliminar falsos positivos (contentores, veículos, rochas). Podes sempre ajustar estes filtros depois da extração na aba Análise sem voltar a descarregar!">?</button>
+            <span data-i18n="filters_summary">Filtros de Atributos (Área, Confiança, Altura)</span>
+            <button type="button" class="help-tip" data-i18n-tip="tip_filters" data-tip="">?</button>
           </summary>
           <div class="collapsible-body">
             <div class="grid-2">
               <div>
-                <label for="f-min-area">Área Mín. (m²)</label>
-                <input id="f-min-area" type="number" min="0" step="1" placeholder="Ex: 15" />
+                <label for="f-min-area" data-i18n="min_area_lbl">Área Mín. (m²)</label>
+                <input id="f-min-area" type="number" min="0" step="1" data-i18n-ph="min_area_ph" placeholder="Ex: 15" />
               </div>
               <div>
-                <label for="f-max-area">Área Máx. (m²)</label>
-                <input id="f-max-area" type="number" min="0" step="1" placeholder="Sem limite" />
+                <label for="f-max-area" data-i18n="max_area_lbl">Área Máx. (m²)</label>
+                <input id="f-max-area" type="number" min="0" step="1" data-i18n-ph="no_limit_ph" placeholder="Sem limite" />
               </div>
             </div>
 
             <div class="mt">
               <div class="panel-row-between">
                 <div class="label-row">
-                  <label for="f-min-conf">Confiança Mínima</label>
-                  <button type="button" class="help-tip" data-tip="Probabilidade média (0–100%) atribuída pela rede neuronal de deteção da Microsoft. Edifícios OSM têm confiança 100%.">?</button>
+                  <label for="f-min-conf" data-i18n="min_conf_lbl">Confiança Mínima</label>
+                  <button type="button" class="help-tip" data-i18n-tip="tip_conf" data-tip="">?</button>
                 </div>
                 <span id="f-min-conf-val" class="hint-strong">0%</span>
               </div>
@@ -207,22 +210,22 @@
 
             <div class="grid-2 mt">
               <div>
-                <label for="f-min-height">Altura Mín. (m)</label>
-                <input id="f-min-height" type="number" min="0" step="0.5" placeholder="Qualquer" />
+                <label for="f-min-height" data-i18n="min_height_lbl">Altura Mín. (m)</label>
+                <input id="f-min-height" type="number" min="0" step="0.5" data-i18n-ph="any_ph" placeholder="Qualquer" />
               </div>
               <div>
-                <label for="f-max-height">Altura Máx. (m)</label>
-                <input id="f-max-height" type="number" min="0" step="0.5" placeholder="Sem limite" />
+                <label for="f-max-height" data-i18n="max_height_lbl">Altura Máx. (m)</label>
+                <input id="f-max-height" type="number" min="0" step="0.5" data-i18n-ph="no_limit_ph" placeholder="Sem limite" />
               </div>
             </div>
 
             <label class="checkbox-inline mt">
               <input id="f-inc-unknown-h" type="checkbox" checked />
-              <span>Incluir edifícios sem altura (-1)</span>
+              <span data-i18n="inc_unk_h">Incluir edifícios sem altura (-1)</span>
             </label>
             <label class="checkbox-inline">
               <input id="f-inc-unknown-c" type="checkbox" checked />
-              <span>Incluir edifícios sem confiança (-1)</span>
+              <span data-i18n="inc_unk_c">Incluir edifícios sem confiança (-1)</span>
             </label>
           </div>
         </details>
@@ -230,20 +233,20 @@
         <!-- Data Source, Export, CRS & Processing Options -->
         <section id="panel-export" class="panel">
           <div class="label-row">
-            <label for="data-source-select">Fonte de Dados</label>
-            <button type="button" class="help-tip" data-tip="• Misto (Maxar + OSM): preserva AMBAS as camadas originais intactas + gera fusão inteligente. Se a Overpass falhar ou a área for grande, prossegue automaticamente com Só Maxar!&#10;• Só Maxar: extrai apenas do dataset Microsoft/Maxar (mais rápido).&#10;• Só OSM: extrai apenas do OpenStreetMap (requer AOI ≤ ~20 km).">?</button>
+            <label for="data-source-select" data-i18n="data_source_lbl">Fonte de Dados</label>
+            <button type="button" class="help-tip" data-i18n-tip="tip_datasource" data-tip="">?</button>
           </div>
           <select id="data-source-select">
-            <option value="both" selected>Misto — Preservar Maxar + OSM (Recomendado)</option>
-            <option value="maxar">Só Maxar / Microsoft ML</option>
-            <option value="osm">Só OpenStreetMap (Overpass)</option>
+            <option value="both" selected data-i18n="ds_both">Misto — Preservar Maxar + OSM (Recomendado)</option>
+            <option value="maxar" data-i18n="ds_maxar">Só Maxar / Microsoft ML</option>
+            <option value="osm" data-i18n="ds_osm">Só OpenStreetMap (Overpass)</option>
           </select>
 
           <div class="grid-2 mt">
             <div>
               <div class="label-row">
-                <label for="format-select">Formato</label>
-                <button type="button" class="help-tip" data-tip="• GeoPackage (.gpkg): no modo Misto inclui todas as camadas (Maxar, OSM, Misto, AOI) no mesmo ficheiro QGIS!&#10;• GeoParquet (.parquet): ultracompacto.&#10;• Shapefile (.zip), GeoJSON, KML, CSV+WKT.">?</button>
+                <label for="format-select" data-i18n="format_lbl">Formato</label>
+                <button type="button" class="help-tip" data-i18n-tip="tip_format" data-tip="">?</button>
               </div>
               <select id="format-select">
                 <option value="gpkg" selected>GeoPackage (.gpkg)</option>
@@ -256,13 +259,13 @@
             </div>
             <div>
               <div class="label-row">
-                <label for="crs-select">Sistema CRS</label>
-                <button type="button" class="help-tip" data-tip="• EPSG:4326: WGS84 geográfico (lat/lon).&#10;• EPSG:3763: ETRS89 / PT-TM06 (oficial para Portugal Continental).&#10;• UTM Automático: deteta a zona UTM métrica exata da área.&#10;• EPSG:3857: Web Mercator.">?</button>
+                <label for="crs-select" data-i18n="crs_lbl">Sistema CRS</label>
+                <button type="button" class="help-tip" data-i18n-tip="tip_crs" data-tip="">?</button>
               </div>
               <select id="crs-select">
                 <option value="EPSG:4326" selected>EPSG:4326 (WGS84)</option>
                 <option value="EPSG:3763">EPSG:3763 (PT-TM06)</option>
-                <option value="utm_auto">UTM Automático</option>
+                <option value="utm_auto" data-i18n="crs_utm">UTM Automático</option>
                 <option value="EPSG:3857">EPSG:3857 (Mercator)</option>
               </select>
             </div>
@@ -271,38 +274,28 @@
           <div class="label-row mt">
             <label class="checkbox-inline">
               <input id="opt-add-metrics" type="checkbox" checked />
-              <span>Adicionar <code>area_m2</code>, <code>perimeter_m</code>, centroides</span>
+              <span data-i18n-html="opt_metrics_html">Adicionar <code>area_m2</code>, <code>perimeter_m</code>, centroides</span>
             </label>
-            <button type="button" class="help-tip" data-tip="Calcula área (m²) e perímetro (m) na projeção UTM métrica local e adiciona coordenadas de centroide WGS84 ao ficheiro exportado.">?</button>
+            <button type="button" class="help-tip" data-i18n-tip="tip_metrics" data-tip="">?</button>
           </div>
 
           <div class="label-row">
             <label class="checkbox-inline">
               <input id="opt-clean-geom" type="checkbox" checked />
-              <span>Limpeza geométrica (<code>make_valid</code> &amp; dedup)</span>
+              <span data-i18n-html="opt_clean_html">Limpeza geométrica (<code>make_valid</code> &amp; dedup)</span>
             </label>
-            <button type="button" class="help-tip" data-tip="Corrige polígonos auto-intersetados com shapely.make_valid, suporta pátios interiores (anéis inner) do OSM e remove duplicados exatos.">?</button>
+            <button type="button" class="help-tip" data-i18n-tip="tip_clean" data-tip="">?</button>
           </div>
 
-          <div class="cache-row mt">
-            <div class="label-row">
-              <label class="checkbox-inline">
-                <input id="use-cache" type="checkbox" checked />
-                <span>Cache local de tiles</span>
-              </label>
-              <button type="button" class="help-tip" data-tip="Guarda os ficheiros .csv.gz descarregados em cache/tiles/ para reutilização instantânea em novas extrações na mesma região.">?</button>
-            </div>
-            <button id="clear-cache-btn" class="btn-link" type="button">
-              Limpar cache
-            </button>
+          <div class="privacy-note mt" data-i18n="privacy_inline_note">
+            🔒 Sessão privada efémera: sem cache partilhada; dados apagados após 2h.
           </div>
-          <div id="cache-stats" class="hint">Cache: a verificar...</div>
 
           <div class="action-row mt">
-            <button id="start-btn" class="btn-primary" disabled>
+            <button id="start-btn" class="btn-primary" disabled data-i18n="btn_start">
               Iniciar Extração
             </button>
-            <button id="cancel-btn" class="btn-cancel hidden" type="button">
+            <button id="cancel-btn" class="btn-cancel hidden" type="button" data-i18n="btn_cancel">
               Cancelar
             </button>
           </div>
@@ -322,10 +315,10 @@
           <div id="result-actions" class="result-actions hidden">
             <div id="result-stats" class="stats"></div>
             <div class="action-row">
-              <a id="download-btn" class="btn-download" href="#" download>
+              <a id="download-btn" class="btn-download" href="#" download data-i18n="btn_download">
                 Descarregar
               </a>
-              <button id="open-analysis-btn" class="btn-secondary" type="button">
+              <button id="open-analysis-btn" class="btn-secondary" type="button" data-i18n="btn_view_analysis">
                 Ver Análise →
               </button>
             </div>
@@ -336,8 +329,8 @@
       <!-- ================= TAB 2: ANALYSIS ================= -->
       <div id="view-analysis" class="tab-view hidden">
         <div id="analysis-empty" class="panel empty-state">
-          <p>Nenhuma extração selecionada.</p>
-          <span class="hint">
+          <p data-i18n="analysis_empty_title">Nenhuma extração selecionada.</p>
+          <span class="hint" data-i18n-html="analysis_empty_desc">
             Executa uma extração ou abre uma entrada no separador <b>Histórico</b> para alternar entre <b>Maxar</b>, <b>OSM</b>, <b>Ambos</b> e <b>Misto</b>, analisar densidade urbanística e usar a cortina Maxar vs OSM.
           </span>
         </div>
@@ -354,38 +347,38 @@
             </div>
 
             <div class="label-row mt">
-              <label>Camada Ativa na Análise &amp; Mapa</label>
-              <button type="button" class="help-tip" data-tip="Alterna em tempo real entre:&#10;• Maxar: só dataset Microsoft/Maxar.&#10;• OSM: só OpenStreetMap (com pisos reais e tipologias).&#10;• Ambos: sobrepõe Maxar (azul) + OSM (verde) no mapa e mostra tabela comparativa.&#10;• Misto: fusão inteligente configurável sem duplicados.">?</button>
+              <label data-i18n="active_layer_lbl">Camada Ativa na Análise &amp; Mapa</label>
+              <button type="button" class="help-tip" data-i18n-tip="tip_src_switch" data-tip="">?</button>
             </div>
             <div class="source-tabs" role="tablist">
               <button class="src-tab" data-src="maxar" type="button">Maxar <span id="cnt-maxar" class="src-cnt"></span></button>
               <button class="src-tab" data-src="osm" type="button">OSM <span id="cnt-osm" class="src-cnt"></span></button>
-              <button class="src-tab" data-src="both" type="button">Ambos</button>
-              <button class="src-tab" data-src="hybrid" type="button">Misto <span id="cnt-hybrid" class="src-cnt"></span></button>
+              <button class="src-tab" data-src="both" type="button" data-i18n="src_both">Ambos</button>
+              <button class="src-tab" data-src="hybrid" type="button"><span data-i18n="src_hybrid">Misto</span> <span id="cnt-hybrid" class="src-cnt"></span></button>
             </div>
 
-            <!-- Fallback banner when OSM is missing (lets user fetch OSM later!) -->
+            <!-- Fallback banner when OSM is missing -->
             <div id="osm-missing-banner" class="osm-fallback-box hidden">
-              <div id="osm-fallback-msg" class="hint">
+              <div id="osm-fallback-msg" class="hint" data-i18n="osm_missing_default">
                 OpenStreetMap ainda não foi carregado para esta extração.
               </div>
-              <button id="fetch-osm-later-btn" class="btn-secondary mt" type="button">
+              <button id="fetch-osm-later-btn" class="btn-secondary mt" type="button" data-i18n="btn_fetch_osm">
                 + Carregar OSM para esta AOI
               </button>
             </div>
 
-            <!-- Side-by-Side Comparison Table (when both Maxar & OSM exist) -->
+            <!-- Side-by-Side Comparison Table -->
             <div id="compare-table-box" class="compare-box hidden">
               <div class="panel-row-between">
-                <label>Comparação Direta (Maxar vs OSM)</label>
-                <button id="quick-swipe-dual-btn" class="btn-link" type="button">
+                <label data-i18n="compare_title">Comparação Direta (Maxar vs OSM)</label>
+                <button id="quick-swipe-dual-btn" class="btn-link" type="button" data-i18n="btn_quick_swipe">
                   Abrir Cortina Maxar vs OSM ⇄
                 </button>
               </div>
               <table class="compare-table">
                 <thead>
                   <tr>
-                    <th>Indicador</th>
+                    <th data-i18n="th_indicator">Indicador</th>
                     <th>Maxar</th>
                     <th>OSM</th>
                     <th>Δ%</th>
@@ -395,25 +388,25 @@
               </table>
             </div>
 
-            <!-- Hybrid Conflation Rules (when both Maxar & OSM exist) -->
+            <!-- Hybrid Conflation Rules -->
             <details id="hybrid-rules-box" class="collapsible-mini hidden">
               <summary>
-                <span>Regras da Fusão Mista</span>
-                <button type="button" class="help-tip" data-tip="Configura como o Misto combina Maxar e OSM:&#10;• Prioridade OSM: mantém geometrias OSM + tapa lacunas com Maxar + herda alturas Maxar.&#10;• Prioridade Maxar: mantém geometrias Maxar + enriquece com pisos/uso OSM + tapa lacunas OSM.&#10;• Subdividir quarteirões: se 1 polígono OSM englobar ≥3 edifícios Maxar, prefere a subdivisão detalhada.">?</button>
+                <span data-i18n="hybrid_rules_title">Regras da Fusão Mista</span>
+                <button type="button" class="help-tip" data-i18n-tip="tip_hyb_rules" data-tip="">?</button>
               </summary>
               <div class="collapsible-mini-body">
                 <div id="hybrid-meta-summary" class="hint"></div>
                 <div class="grid-2 mt">
                   <div>
-                    <label for="hyb-strategy">Prioridade</label>
+                    <label for="hyb-strategy" data-i18n="hyb_priority_lbl">Prioridade</label>
                     <select id="hyb-strategy">
-                      <option value="osm_priority" selected>OSM Prioritário</option>
-                      <option value="maxar_priority">Maxar Prioritário</option>
+                      <option value="osm_priority" selected data-i18n="hyb_osm_prio">OSM Prioritário</option>
+                      <option value="maxar_priority" data-i18n="hyb_maxar_prio">Maxar Prioritário</option>
                     </select>
                   </div>
                   <div>
                     <div class="panel-row-between">
-                      <label for="hyb-overlap">Sobreposição</label>
+                      <label for="hyb-overlap" data-i18n="hyb_overlap_lbl">Sobreposição</label>
                       <span id="hyb-overlap-val" class="hint-strong">25%</span>
                     </div>
                     <input id="hyb-overlap" type="range" min="10" max="80" step="5" value="25" />
@@ -421,9 +414,9 @@
                 </div>
                 <label class="checkbox-inline mt">
                   <input id="hyb-subdivide" type="checkbox" checked />
-                  <span>Preferir subdivisão detalhada (quarteirões OSM com ≥3 edif. Maxar)</span>
+                  <span data-i18n="hyb_subdivide_lbl">Preferir subdivisão detalhada (quarteirões OSM com ≥3 edif. Maxar)</span>
                 </label>
-                <button id="hyb-recalc-btn" class="btn-secondary mt" type="button">
+                <button id="hyb-recalc-btn" class="btn-secondary mt" type="button" data-i18n="hyb_recalc_btn">
                   Recalcular Fusão Mista
                 </button>
               </div>
@@ -432,32 +425,32 @@
             <!-- Active Source KPIs -->
             <div class="kpi-grid mt">
               <div class="kpi-card">
-                <span class="kpi-label">Edifícios</span>
+                <span class="kpi-label" data-i18n="kpi_buildings">Edifícios</span>
                 <strong id="kpi-count">—</strong>
                 <span id="kpi-filtered" class="kpi-sub"></span>
               </div>
               <div class="kpi-card">
-                <span class="kpi-label">Área Implantada</span>
+                <span class="kpi-label" data-i18n="kpi_footprint_area">Área Implantada</span>
                 <strong id="kpi-total-area">—</strong>
                 <span id="kpi-total-km2" class="kpi-sub"></span>
               </div>
               <div class="kpi-card">
-                <span class="kpi-label">Área Média</span>
+                <span class="kpi-label" data-i18n="kpi_mean_area">Área Média</span>
                 <strong id="kpi-mean-area">—</strong>
                 <span id="kpi-median-area" class="kpi-sub"></span>
               </div>
               <div class="kpi-card">
-                <span class="kpi-label">Ocupação AOI</span>
+                <span class="kpi-label" data-i18n="kpi_aoi_occ">Ocupação AOI</span>
                 <strong id="kpi-coverage">—</strong>
                 <span id="kpi-aoi-area" class="kpi-sub"></span>
               </div>
               <div class="kpi-card">
-                <span class="kpi-label">Altura Média</span>
+                <span class="kpi-label" data-i18n="kpi_mean_h">Altura Média</span>
                 <strong id="kpi-mean-height">—</strong>
                 <span id="kpi-max-height" class="kpi-sub"></span>
               </div>
               <div class="kpi-card">
-                <span class="kpi-label">Confiança / Pisos</span>
+                <span class="kpi-label" data-i18n="kpi_conf_levels">Confiança / Pisos</span>
                 <strong id="kpi-mean-conf">—</strong>
                 <span id="kpi-conf-cov" class="kpi-sub"></span>
               </div>
@@ -468,8 +461,8 @@
           <section id="panel-urban" class="panel">
             <div class="panel-row-between">
               <div class="label-row">
-                <label>Densidade Urbanística Preliminar</label>
-                <button type="button" class="help-tip" data-tip="Calcula indicadores PDM sobre a fonte ativa (Maxar, OSM ou Misto): Índice de Ocupação (Io), Índice de Utilização/FAR (Iu), ABC, volume, perfil morfológico e grelha espacial UTM. Quando existem pisos reais no OSM (building:levels), eles têm prioridade sobre a estimativa por altura!">?</button>
+                <label data-i18n="urban_lbl">Densidade Urbanística Preliminar</label>
+                <button type="button" class="help-tip" data-i18n-tip="tip_urban" data-tip="">?</button>
               </div>
               <span id="urban-source-badge" class="badge">MAXAR</span>
             </div>
@@ -477,22 +470,22 @@
             <div class="grid-3 mt">
               <div>
                 <div class="label-row">
-                  <label for="urb-floor-h">Pé-dir. (m)</label>
-                  <button type="button" class="help-tip" data-tip="Altura média assumida por piso (normalmente 3.0 m) quando não existe tag building:levels do OSM.">?</button>
+                  <label for="urb-floor-h" data-i18n="urb_floor_h">Pé-dir. (m)</label>
+                  <button type="button" class="help-tip" data-i18n-tip="tip_floor_h" data-tip="">?</button>
                 </div>
                 <input id="urb-floor-h" type="number" min="2" max="6" step="0.1" value="3.0" />
               </div>
               <div>
                 <div class="label-row">
-                  <label for="urb-def-floors">Pisos om.</label>
-                  <button type="button" class="help-tip" data-tip="Número de pisos assumido por omissão nos edifícios sem pisos OSM nem altura de satélite.">?</button>
+                  <label for="urb-def-floors" data-i18n="urb_def_floors">Pisos om.</label>
+                  <button type="button" class="help-tip" data-i18n-tip="tip_def_floors" data-tip="">?</button>
                 </div>
                 <input id="urb-def-floors" type="number" min="1" max="15" step="1" value="1" />
               </div>
               <div>
                 <div class="label-row">
-                  <label for="urb-cell-size">Grelha</label>
-                  <button type="button" class="help-tip" data-tip="Resolução espacial das células métricas em UTM. 100×100 m equivale exatamente a 1 hectare (1 ha).">?</button>
+                  <label for="urb-cell-size" data-i18n="urb_grid">Grelha</label>
+                  <button type="button" class="help-tip" data-i18n-tip="tip_cell_size" data-tip="">?</button>
                 </div>
                 <select id="urb-cell-size">
                   <option value="100" selected>100m (1 ha)</option>
@@ -502,7 +495,7 @@
               </div>
             </div>
 
-            <button id="urban-run-btn" class="btn-primary mt" type="button">
+            <button id="urban-run-btn" class="btn-primary mt" type="button" data-i18n="urban_run">
               Calcular Densidade Urbanística
             </button>
             <div id="urban-status-msg" class="hint"></div>
@@ -520,48 +513,48 @@
 
               <div class="kpi-grid">
                 <div class="kpi-card">
-                  <span class="kpi-label">Índice Ocupação (Io)</span>
+                  <span class="kpi-label" data-i18n="urb_io_lbl">Índice Ocupação (Io)</span>
                   <strong id="urb-io">—</strong>
                   <span id="urb-io-dec" class="kpi-sub"></span>
                 </div>
                 <div class="kpi-card">
-                  <span class="kpi-label">Índice Utiliz. (Iu / FAR)</span>
+                  <span class="kpi-label" data-i18n="urb_iu_lbl">Índice Utiliz. (Iu / FAR)</span>
                   <strong id="urb-iu">—</strong>
                   <span id="urb-floors" class="kpi-sub"></span>
                 </div>
                 <div class="kpi-card">
-                  <span class="kpi-label">ABC Estimada</span>
+                  <span class="kpi-label" data-i18n="urb_abc_lbl">ABC Estimada</span>
                   <strong id="urb-abc">—</strong>
                   <span id="urb-fp-sub" class="kpi-sub"></span>
                 </div>
                 <div class="kpi-card">
-                  <span class="kpi-label">Densidade Edificada</span>
+                  <span class="kpi-label" data-i18n="urb_dens_lbl">Densidade Edificada</span>
                   <strong id="urb-b-ha">—</strong>
                   <span id="urb-vol-ha" class="kpi-sub"></span>
                 </div>
               </div>
 
-              <label class="mt">Perfil Morfológico (por implantação)</label>
+              <label class="mt" data-i18n="urb_morph_lbl">Perfil Morfológico (por implantação)</label>
               <div id="urban-morph-bar" class="morph-bar"></div>
               <div id="urban-morph-legend" class="morph-legend"></div>
 
               <div class="grid-2 mt" style="align-items:center;">
                 <label class="checkbox-inline">
                   <input id="toggle-urban-grid" type="checkbox" checked />
-                  <span>Grelha no mapa</span>
+                  <span data-i18n="urb_grid_map">Grelha no mapa</span>
                 </label>
                 <select id="urban-grid-metric">
-                  <option value="iu_far" selected>Cor: Iu (FAR)</option>
-                  <option value="io_pct">Cor: Io (%)</option>
-                  <option value="buildings_per_ha">Cor: Edifícios/ha</option>
-                  <option value="volume_per_ha">Cor: Volume/ha</option>
+                  <option value="iu_far" selected>Iu (FAR)</option>
+                  <option value="io_pct">Io (%)</option>
+                  <option value="buildings_per_ha" data-i18n="urb_opt_bha">Edif./ha</option>
+                  <option value="volume_per_ha" data-i18n="urb_opt_vha">Vol./ha</option>
                 </select>
               </div>
 
               <div class="export-mini-row mt">
-                <a id="urb-dl-gpkg" href="#" download>Grelha .GPKG</a>
-                <a id="urb-dl-geojson" href="#" download>.GeoJSON</a>
-                <a id="urb-dl-csv" href="#" download>Resumo .CSV</a>
+                <a id="urb-dl-gpkg" href="#" download data-i18n="urb_dl_gpkg">Grelha .GPKG</a>
+                <a id="urb-dl-geojson" href="#" download data-i18n="urb_dl_geojson">.GeoJSON</a>
+                <a id="urb-dl-csv" href="#" download data-i18n="urb_dl_csv">Resumo .CSV</a>
               </div>
             </div>
           </section>
@@ -570,12 +563,12 @@
           <section class="panel">
             <div class="panel-row-between">
               <div class="label-row">
-                <label>Gap Analysis (Edifícios em falta no OSM)</label>
-                <button type="button" class="help-tip" data-tip="Cruza os edifícios Maxar com o OpenStreetMap (reutilizando o OSM já descarregado ou consultando a Overpass) e destaca a vermelho os edifícios ainda não mapeados no OSM.">?</button>
+                <label data-i18n="osm_gap_lbl">Gap Analysis (Edifícios em falta no OSM)</label>
+                <button type="button" class="help-tip" data-i18n-tip="tip_osm_gap" data-tip="">?</button>
               </div>
               <span class="badge">OSM Gap</span>
             </div>
-            <button id="osm-compare-btn" class="btn-secondary mt" type="button">
+            <button id="osm-compare-btn" class="btn-secondary mt" type="button" data-i18n="osm_gap_btn">
               Detetar Edifícios em Falta no OSM
             </button>
             <div id="osm-status-msg" class="hint"></div>
@@ -583,21 +576,21 @@
             <div id="osm-results-box" class="hidden osm-results">
               <div class="kpi-grid">
                 <div class="kpi-card kpi-danger">
-                  <span class="kpi-label">Em falta no OSM</span>
+                  <span class="kpi-label" data-i18n="osm_missing_lbl">Em falta no OSM</span>
                   <strong id="osm-missing-count">—</strong>
-                  <span class="kpi-sub">destacados a vermelho</span>
+                  <span class="kpi-sub" data-i18n="osm_missing_sub">destacados a vermelho</span>
                 </div>
                 <div class="kpi-card kpi-success">
-                  <span class="kpi-label">Já mapeados</span>
+                  <span class="kpi-label" data-i18n="osm_mapped_lbl">Já mapeados</span>
                   <strong id="osm-mapped-count">—</strong>
                   <span id="osm-cov-pct" class="kpi-sub"></span>
                 </div>
               </div>
               <label class="checkbox-inline mt">
                 <input id="toggle-osm-layer" type="checkbox" checked />
-                <span>Mostrar contornos OSM (<span id="osm-raw-count">0</span>)</span>
+                <span><span data-i18n="osm_show_outlines">Mostrar contornos OSM</span> (<span id="osm-raw-count">0</span>)</span>
               </label>
-              <a id="osm-missing-download" class="btn-download mt" href="#" download>
+              <a id="osm-missing-download" class="btn-download mt" href="#" download data-i18n="osm_dl_missing">
                 Descarregar só em falta (.geojson)
               </a>
             </div>
@@ -605,34 +598,34 @@
 
           <!-- Histograms -->
           <section class="panel">
-            <label>Distribuição de Área (m²)</label>
+            <label data-i18n="hist_area_lbl">Distribuição de Área (m²)</label>
             <div id="hist-area" class="histogram"></div>
 
-            <label class="mt">Distribuição de Altura (m)</label>
+            <label class="mt" data-i18n="hist_height_lbl">Distribuição de Altura (m)</label>
             <div id="hist-height" class="histogram"></div>
           </section>
 
           <!-- Post-Extraction Filters, Single/Multi-Layer Export -->
           <section class="panel">
             <div class="label-row">
-              <label>Refinar Filtros &amp; Exportação GIS</label>
-              <button type="button" class="help-tip" data-tip="Aplica novos filtros e exporta a camada escolhida OU um único GeoPackage (.gpkg) multi-camada contendo maxar_footprints, osm_buildings, hybrid_merged, urban_density_grid e aoi_boundary pronto a abrir no QGIS!">?</button>
+              <label data-i18n="reexport_lbl">Refinar Filtros &amp; Exportação GIS</label>
+              <button type="button" class="help-tip" data-i18n-tip="tip_reexport" data-tip="">?</button>
             </div>
 
             <div class="grid-2">
               <div>
-                <label for="re-min-area">Área Mín. (m²)</label>
-                <input id="re-min-area" type="number" min="0" step="1" placeholder="Ex: 15" />
+                <label for="re-min-area" data-i18n="min_area_lbl">Área Mín. (m²)</label>
+                <input id="re-min-area" type="number" min="0" step="1" data-i18n-ph="min_area_ph" placeholder="Ex: 15" />
               </div>
               <div>
-                <label for="re-max-area">Área Máx. (m²)</label>
-                <input id="re-max-area" type="number" min="0" step="1" placeholder="Sem limite" />
+                <label for="re-max-area" data-i18n="max_area_lbl">Área Máx. (m²)</label>
+                <input id="re-max-area" type="number" min="0" step="1" data-i18n-ph="no_limit_ph" placeholder="Sem limite" />
               </div>
             </div>
 
             <div class="mt">
               <div class="panel-row-between">
-                <label for="re-min-conf">Confiança Mínima</label>
+                <label for="re-min-conf" data-i18n="min_conf_lbl">Confiança Mínima</label>
                 <span id="re-min-conf-val" class="hint-strong">0%</span>
               </div>
               <input id="re-min-conf" type="range" min="0" max="100" value="0" />
@@ -640,37 +633,37 @@
 
             <div class="grid-2 mt">
               <div>
-                <label for="re-min-height">Altura Mín. (m)</label>
-                <input id="re-min-height" type="number" min="0" step="0.5" placeholder="Qualquer" />
+                <label for="re-min-height" data-i18n="min_height_lbl">Altura Mín. (m)</label>
+                <input id="re-min-height" type="number" min="0" step="0.5" data-i18n-ph="any_ph" placeholder="Qualquer" />
               </div>
               <div>
-                <label for="re-max-height">Altura Máx. (m)</label>
-                <input id="re-max-height" type="number" min="0" step="0.5" placeholder="Sem limite" />
+                <label for="re-max-height" data-i18n="max_height_lbl">Altura Máx. (m)</label>
+                <input id="re-max-height" type="number" min="0" step="0.5" data-i18n-ph="no_limit_ph" placeholder="Sem limite" />
               </div>
             </div>
 
             <label class="checkbox-inline mt">
               <input id="re-inc-unknown-h" type="checkbox" checked />
-              <span>Incluir sem altura (-1)</span>
+              <span data-i18n="re_inc_unk_h">Incluir sem altura (-1)</span>
             </label>
             <label class="checkbox-inline">
               <input id="re-inc-unknown-c" type="checkbox" checked />
-              <span>Incluir sem confiança (-1)</span>
+              <span data-i18n="re_inc_unk_c">Incluir sem confiança (-1)</span>
             </label>
 
             <div class="mt">
-              <label for="re-export-source">Camada a Exportar</label>
+              <label for="re-export-source" data-i18n="re_export_src_lbl">Camada a Exportar</label>
               <select id="re-export-source">
-                <option value="all_layers" selected>Todas as camadas — Pacote Multi-camada (.gpkg)</option>
-                <option value="hybrid">Só Misto (Fusão Inteligente)</option>
-                <option value="maxar">Só Maxar / Microsoft ML</option>
-                <option value="osm">Só OpenStreetMap (OSM)</option>
+                <option value="all_layers" selected data-i18n="re_src_all">Todas as camadas — Pacote Multi-camada (.gpkg)</option>
+                <option value="hybrid" data-i18n="re_src_hybrid">Só Misto (Fusão Inteligente)</option>
+                <option value="maxar" data-i18n="re_src_maxar">Só Maxar / Microsoft ML</option>
+                <option value="osm" data-i18n="re_src_osm">Só OpenStreetMap (OSM)</option>
               </select>
             </div>
 
             <div class="grid-2 mt">
               <div>
-                <label for="re-format">Formato</label>
+                <label for="re-format" data-i18n="format_lbl">Formato</label>
                 <select id="re-format">
                   <option value="gpkg">GeoPackage (.gpkg)</option>
                   <option value="geojson">GeoJSON (.geojson)</option>
@@ -681,11 +674,11 @@
                 </select>
               </div>
               <div>
-                <label for="re-crs">Sistema CRS</label>
+                <label for="re-crs" data-i18n="crs_lbl">Sistema CRS</label>
                 <select id="re-crs">
                   <option value="EPSG:4326">EPSG:4326 (WGS84)</option>
                   <option value="EPSG:3763">EPSG:3763 (PT-TM06)</option>
-                  <option value="utm_auto">UTM Automático</option>
+                  <option value="utm_auto" data-i18n="crs_utm">UTM Automático</option>
                   <option value="EPSG:3857">EPSG:3857 (Mercator)</option>
                 </select>
               </div>
@@ -693,18 +686,18 @@
 
             <label class="checkbox-inline mt">
               <input id="re-add-metrics" type="checkbox" checked />
-              <span>Incluir métricas (area_m2, perimeter_m, centroides)</span>
+              <span data-i18n="re_add_metrics">Incluir métricas (area_m2, perimeter_m, centroides)</span>
             </label>
 
             <div class="action-row mt">
-              <button id="reexport-btn" class="btn-primary" type="button">
+              <button id="reexport-btn" class="btn-primary" type="button" data-i18n="reexport_btn">
                 Aplicar &amp; Re-exportar
               </button>
-              <a id="an-download-btn" class="btn-download" href="#" download>
+              <a id="an-download-btn" class="btn-download" href="#" download data-i18n="btn_download">
                 Descarregar
               </a>
             </div>
-            <a id="bundle-download-btn" class="btn-bundle mt" href="#" download>
+            <a id="bundle-download-btn" class="btn-bundle mt" href="#" download data-i18n="bundle_btn">
               📦 Baixar Pacote .GPKG Completo (Todas as Camadas)
             </a>
             <div id="reexport-msg" class="hint"></div>
@@ -712,19 +705,28 @@
         </div>
       </div>
 
-      <!-- ================= TAB 3: HISTORY ================= -->
+      <!-- ================= TAB 3: PRIVATE EPHEMERAL SESSION ================= -->
       <div id="view-history" class="tab-view hidden">
         <div class="panel-row-between">
           <div class="label-row">
-            <label>Extrações Guardadas (SQLite)</label>
-            <button type="button" class="help-tip" data-tip="Todas as extrações ficam registadas em outputs/history.db preservando Maxar e OSM separadamente. Podes reabrir, comparar, analisar densidade ou exportar para QGIS.">?</button>
+            <label data-i18n="session_lbl">Sessão Privada Atual</label>
+            <button type="button" class="help-tip" data-i18n-tip="tip_session" data-tip="">?</button>
           </div>
-          <button id="refresh-history-btn" class="btn-link" type="button">
+          <button id="refresh-history-btn" class="btn-link" type="button" data-i18n="btn_refresh">
             Atualizar
           </button>
         </div>
+
+        <div class="privacy-banner" data-i18n="session_privacy_banner">
+          🔒 Os teus processos são isolados por cookie anónimo (sem contas nem palavras-passe), sem cache partilhada, e apagados automaticamente após 2h de inatividade.
+        </div>
+
+        <button id="clear-session-btn" class="btn-danger-solid" type="button" data-i18n="btn_clear_my_data">
+          🗑 Limpar os meus dados agora
+        </button>
+
         <div id="history-list" class="history-list">
-          <div class="hint">A carregar histórico...</div>
+          <div class="hint" data-i18n="session_loading">A carregar sessão...</div>
         </div>
       </div>
     </aside>
@@ -736,7 +738,7 @@
 
       <!-- Swipe Curtain Divider -->
       <div id="swipe-divider" class="swipe-divider hidden">
-        <div class="swipe-handle" title="Arrasta para comparar">⇄</div>
+        <div class="swipe-handle">⇄</div>
         <span id="swipe-tag-left" class="swipe-tag swipe-tag-left">OSM</span>
         <span id="swipe-tag-right" class="swipe-tag swipe-tag-right">Maxar</span>
       </div>
@@ -744,56 +746,51 @@
       <!-- Floating Drawing / Measuring Status Banner -->
       <div id="mode-banner" class="mode-banner hidden">
         <span id="mode-banner-text"></span>
-        <button id="mode-banner-finish" class="btn-banner hidden" type="button">Concluir</button>
-        <button id="mode-banner-cancel" class="btn-banner btn-banner-muted" type="button">Cancelar</button>
+        <button id="mode-banner-finish" class="btn-banner hidden" type="button" data-i18n="btn_finish">Concluir</button>
+        <button id="mode-banner-cancel" class="btn-banner btn-banner-muted" type="button" data-i18n="btn_cancel">Cancelar</button>
       </div>
 
       <!-- Top-Right Map Toolbar -->
       <div id="map-toolbar" class="map-overlay-top">
         <div class="toolbar-group">
-          <button id="btn-toggle-3d" class="btn-chip" type="button" data-tip="Alterna entre vista 2D plana e extrusão 3D com base nos pisos reais OSM ou altura estimada Maxar.">
+          <button id="btn-toggle-3d" class="btn-chip" type="button" data-i18n="btn_3d" data-i18n-tip="tip_3d" data-tip="">
             3D
           </button>
-          <button id="btn-toggle-swipe" class="btn-chip" type="button" data-tip="Cortina deslizante interativa: compara Maxar vs OSM lado a lado (em 2D ou 3D!) ou Satélite Puro vs Footprints.">
+          <button id="btn-toggle-swipe" class="btn-chip" type="button" data-i18n="btn_swipe" data-i18n-tip="tip_swipe" data-tip="">
             Cortina
           </button>
-          <select id="swipe-mode-select" class="swipe-mode-select hidden" title="Modo da Cortina">
-            <option value="maxar_vs_osm" selected>OSM ⇄ Maxar</option>
-            <option value="sat_vs_active">Satélite ⇄ Ativo</option>
+          <select id="swipe-mode-select" class="swipe-mode-select hidden">
+            <option value="maxar_vs_osm" selected data-i18n="swipe_osm_maxar">OSM ⇄ Maxar</option>
+            <option value="sat_vs_active" data-i18n="swipe_sat_active">Satélite ⇄ Ativo</option>
           </select>
-          <button id="btn-measure-dist" class="btn-chip" type="button" data-tip="Mede distâncias geodésicas reais (m / km) clicando em pontos no mapa.">
+          <button id="btn-measure-dist" class="btn-chip" type="button" data-i18n="btn_dist" data-i18n-tip="tip_dist" data-tip="">
             📏 Dist.
           </button>
-          <button id="btn-measure-area" class="btn-chip" type="button" data-tip="Mede áreas geodésicas reais (m² / ha / km²) desenhando um polígono no mapa.">
+          <button id="btn-measure-area" class="btn-chip" type="button" data-i18n="btn_area" data-i18n-tip="tip_area" data-tip="">
             📐 Área
           </button>
         </div>
 
         <div class="style-selector">
-          <label for="color-by-select">Cor:</label>
+          <label for="color-by-select" data-i18n="color_lbl">Cor:</label>
           <select id="color-by-select">
-            <option value="uniform" selected>Uniforme</option>
-            <option value="source">Fonte (OSM/Maxar)</option>
-            <option value="height">Altura (m)</option>
-            <option value="area">Área (m²)</option>
-            <option value="confidence">Confiança (%)</option>
-            <option value="osm_gap">OSM Gap</option>
+            <option value="uniform" selected data-i18n="col_uniform">Uniforme</option>
+            <option value="source" data-i18n="col_source">Fonte (OSM/Maxar)</option>
+            <option value="height" data-i18n="col_height">Altura (m)</option>
+            <option value="area" data-i18n="col_area">Área (m²)</option>
+            <option value="confidence" data-i18n="col_conf">Confiança (%)</option>
+            <option value="osm_gap" data-i18n="col_osm_gap">OSM Gap</option>
           </select>
         </div>
 
         <div class="basemap-group">
-          <button class="btn-chip active" data-basemap="satellite">Satélite</button>
-          <button class="btn-chip" data-basemap="osm">OSM</button>
+          <button class="btn-chip active" data-basemap="satellite" data-i18n="basemap_sat">Satélite</button>
+          <button class="btn-chip" data-basemap="osm" data-i18n="basemap_osm">OSM</button>
         </div>
       </div>
 
       <!-- Dynamic Legend -->
-      <div id="map-legend" class="map-legend">
-        <div class="legend-item"><span class="swatch swatch-aoi"></span> AOI</div>
-        <div class="legend-item"><span class="swatch swatch-qk"></span> QuadKey</div>
-        <div class="legend-item"><span class="swatch swatch-qk-cached"></span> Cache</div>
-        <div class="legend-item"><span class="swatch swatch-bldg"></span> Edifícios</div>
-      </div>
+      <div id="map-legend" class="map-legend"></div>
     </main>
   </div>
 
@@ -806,15 +803,15 @@
     <div id="tutorial-card" class="tutorial-card" role="dialog" aria-modal="true">
       <div class="tutorial-top">
         <span id="tutorial-step-badge" class="badge">Passo 1 de 6</span>
-        <button id="tutorial-skip-btn" class="btn-link" type="button">Saltar tutorial</button>
+        <button id="tutorial-skip-btn" class="btn-link" type="button" data-i18n="tut_skip">Saltar tutorial</button>
       </div>
-      <h2 id="tutorial-title">Bem-vindo ao Maxar + OSM Studio</h2>
+      <h2 id="tutorial-title">Maxar + OSM Studio</h2>
       <div id="tutorial-body" class="tutorial-body"></div>
       <div class="tutorial-footer">
         <div id="tutorial-dots" class="tutorial-dots"></div>
         <div class="tutorial-nav">
-          <button id="tutorial-prev-btn" class="btn-secondary" type="button">Anterior</button>
-          <button id="tutorial-next-btn" class="btn-primary" type="button">Seguinte →</button>
+          <button id="tutorial-prev-btn" class="btn-secondary" type="button" data-i18n="tut_prev">Anterior</button>
+          <button id="tutorial-next-btn" class="btn-primary" type="button" data-i18n="tut_next">Seguinte →</button>
         </div>
       </div>
     </div>
@@ -824,49 +821,10 @@
   <div id="guide-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="modal-card">
       <div class="panel-row-between modal-header">
-        <h2>📖 Guia de Referência das Opções &amp; Fórmulas (v4.0)</h2>
-        <button id="close-guide-btn" class="btn-secondary" type="button">✕ Fechar</button>
+        <h2 data-i18n="guide_modal_title">📖 Guia de Referência das Opções &amp; Fórmulas (v4.1)</h2>
+        <button id="close-guide-btn" class="btn-secondary" type="button" data-i18n="btn_close">✕ Fechar</button>
       </div>
-      <div class="modal-body">
-        <section>
-          <h3>1. Modelo Dual Não-Destrutivo (Maxar + OpenStreetMap)</h3>
-          <ul>
-            <li><b>Preservação total:</b> ao extrair uma AOI em modo <b>Misto</b>, a app guarda separadamente <code>maxar_master.parquet</code> e <code>osm_master.parquet</code>. Se o OSM falhar ou a área exceder o limite da Overpass (~20 km), a extração continua normalmente com Só Maxar e podes carregar o OSM mais tarde na aba <b>Análise</b>.</li>
-            <li><b>Alternar na Análise:</b> escolhe livremente entre <b>Maxar</b>, <b>OSM</b>, <b>Ambos</b> (sobrepostos + tabela comparativa Δ%) e <b>Misto</b> (fusão inteligente).</li>
-            <li><b>Fusão Inteligente:</b> podes escolher <i>OSM Prioritário</i> (tapa lacunas com Maxar + herda alturas satélite) ou <i>Maxar Prioritário</i> (enriquece Maxar com pisos/uso do OSM), ajustar o limiar de sobreposição (%) e ativar a deteção de quarteirões OSM onde a Maxar tem ≥3 edifícios individuais.</li>
-            <li><b>Pacote GeoPackage Multi-Camada:</b> exporta um único <code>.gpkg</code> contendo <code>maxar_footprints</code>, <code>osm_buildings</code>, <code>hybrid_merged</code>, <code>urban_density_grid</code> e <code>aoi_boundary</code> — pronto para abrir organizado no QGIS.</li>
-          </ul>
-        </section>
-
-        <section>
-          <h3>2. Seleção de Área (AOI) &amp; Recorte Espacial</h3>
-          <ul>
-            <li><b>Nominatim / Desenho / Upload:</b> pesquisa limites administrativos, desenha retângulo/polígono ou carrega <code>.geojson</code>, <code>.gpkg</code>, <code>.kml</code>, <code>.shp.zip</code>.</li>
-            <li><b>Clip vs Intersects vs Centroid:</b> <i>Clip</i> recorta exatamente na fronteira (ideal para I<sub>o</sub>/I<sub>u</sub>); <i>Intersects</i> mantém edifícios inteiros que toquem o limite; <i>Centroid</i> inclui apenas edifícios com centroide dentro da AOI.</li>
-            <li><b>Pátios interiores OSM:</b> relações multipolígono OSM têm os anéis <code>inner</code> subtraídos automaticamente para cálculo rigoroso de área implantada.</li>
-          </ul>
-        </section>
-
-        <section>
-          <h3>3. Análise de Densidade Urbanística Preliminar (PDM / UTM)</h3>
-          <ul>
-            <li><b>Índice de Ocupação (I<sub>o</sub>):</b> <code>Área Implantação Total / Área da AOI</code>.</li>
-            <li><b>Prioridade de Pisos:</b> 1.º <code>building:levels</code> reais do OSM → 2.º <code>round(altura / pé-direito)</code> da Maxar → 3.º <i>Pisos por omissão</i>.</li>
-            <li><b>Área Bruta de Construção (ABC):</b> <code>∑ (Área Edifício × Pisos)</code>; <b>Índice de Utilização (I<sub>u</sub> / FAR):</b> <code>ABC / Área da AOI</code>.</li>
-            <li><b>Grelha Espacial UTM:</b> células de 100×100 m (1 ha), 250 m ou 500 m exportáveis em <code>.gpkg</code>, <code>.geojson</code> e <code>.csv</code>.</li>
-          </ul>
-          <p class="hint mt"><i>Nota de rigor:</i> Estimativa preliminar de apoio ao diagnóstico urbanístico; não substitui cadastro predial, levantamentos topográficos ou regulamentos municipais (PDM).</p>
-        </section>
-
-        <section>
-          <h3>4. Mapa 3D WebGL &amp; Cortina Maxar vs OSM</h3>
-          <ul>
-            <li><b>Cortina <code>OSM ⇄ Maxar</code>:</b> compara diretamente os edifícios do OpenStreetMap à esquerda contra os edifícios Maxar à direita (em 2D ou 3D!), ajudando a avaliar em segundos qual fonte é mais rigorosa na tua zona de estudo.</li>
-            <li><b>Cortina <code>Satélite ⇄ Ativo</code>:</b> compara imagem de satélite pura contra a camada selecionada.</li>
-            <li><b>Medição &amp; Cor:</b> mede distâncias/áreas reais e colore por <i>Fonte (OSM/Maxar)</i>, <i>Altura</i>, <i>Área</i>, <i>Confiança</i> ou <i>OSM Gap</i>.</li>
-          </ul>
-        </section>
-      </div>
+      <div id="guide-modal-body" class="modal-body"></div>
     </div>
   </div>
 
