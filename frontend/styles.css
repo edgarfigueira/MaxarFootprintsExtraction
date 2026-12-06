@@ -26,38 +26,44 @@ body {
   overflow: hidden;
 }
 
+code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: var(--accent);
+}
+
 .app-shell {
   display: grid;
-  grid-template-columns: 390px 1fr;
+  grid-template-columns: 410px 1fr;
   height: 100vh;
 }
 
 .sidebar {
   background: var(--panel);
   border-right: 1px solid var(--border);
-  padding: 16px;
+  padding: 14px 16px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 11px;
   overflow-y: auto;
 }
 
 .brand {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 11px;
   padding-bottom: 10px;
   border-bottom: 1px solid var(--border);
 }
 
 .brand-icon {
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
   background: linear-gradient(135deg, #38bdf8, #6366f1);
   display: grid;
   place-items: center;
-  font-size: 19px;
+  font-size: 18px;
   color: #0b0f17;
   font-weight: 700;
   flex-shrink: 0;
@@ -73,12 +79,58 @@ body {
   color: var(--muted);
 }
 
+/* Primary Sidebar Tabs */
+.nav-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 3px;
+  gap: 3px;
+}
+
+.nav-tab {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 7px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  transition: all 0.15s ease;
+}
+
+.nav-tab.active {
+  background: #1e293b;
+  color: var(--accent);
+}
+
+.pill-count {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.16);
+  color: var(--accent);
+}
+
+.tab-view {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
 .segmented-control {
   display: grid;
   grid-template-columns: 1fr 1fr;
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 9px;
+  border-radius: 8px;
   padding: 3px;
   gap: 3px;
 }
@@ -89,10 +141,9 @@ body {
   color: var(--muted);
   font-size: 12px;
   font-weight: 600;
-  padding: 7px 10px;
+  padding: 6px 10px;
   border-radius: 6px;
   cursor: pointer;
-  transition: all 0.15s ease;
 }
 
 .seg-btn.active {
@@ -108,6 +159,41 @@ body {
   display: flex;
   flex-direction: column;
   gap: 7px;
+}
+
+.collapsible summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  list-style: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.collapsible summary::after {
+  content: "▾";
+  color: var(--muted);
+}
+
+.collapsible[open] summary::after {
+  content: "▴";
+}
+
+.collapsible-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
 }
 
 label {
@@ -130,9 +216,14 @@ select {
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 8px;
-  padding: 8px 10px;
-  font-size: 13px;
+  padding: 7px 9px;
+  font-size: 12.5px;
   outline: none;
+}
+
+input[type="range"] {
+  width: 100%;
+  accent-color: var(--accent);
 }
 
 input:focus,
@@ -154,7 +245,7 @@ select:focus {
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 8px;
-  padding: 0 12px;
+  padding: 8px 12px;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
@@ -170,7 +261,7 @@ select:focus {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  max-height: 150px;
+  max-height: 145px;
   overflow-y: auto;
   background: var(--bg);
   border: 1px solid var(--border);
@@ -222,7 +313,6 @@ select:focus {
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.15s ease;
 }
 
 .btn-tool:hover {
@@ -246,7 +336,7 @@ select:focus {
   justify-content: center;
   border: 1px dashed var(--border);
   border-radius: 8px;
-  padding: 9px 10px;
+  padding: 8px 10px;
   background: var(--bg);
   color: var(--muted);
   font-size: 12px;
@@ -296,6 +386,7 @@ select:focus {
   accent-color: var(--accent);
   width: 14px;
   height: 14px;
+  flex-shrink: 0;
 }
 
 .estimate-card {
@@ -305,7 +396,6 @@ select:focus {
   padding: 8px 10px;
   font-size: 12px;
   line-height: 1.45;
-  color: var(--text);
 }
 
 .btn-link {
@@ -318,12 +408,19 @@ select:focus {
 }
 
 .btn-link:hover {
-  color: var(--error);
+  color: var(--accent);
 }
 
 .hint {
   font-size: 11px;
   color: var(--muted);
+  line-height: 1.4;
+}
+
+.hint-strong {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent);
 }
 
 .action-row {
@@ -333,7 +430,7 @@ select:focus {
 
 .btn-primary {
   flex: 1;
-  padding: 10px 14px;
+  padding: 9px 12px;
   border: none;
   border-radius: 8px;
   background: var(--accent);
@@ -341,7 +438,6 @@ select:focus {
   font-weight: 700;
   font-size: 13px;
   cursor: pointer;
-  transition: background 0.15s ease;
 }
 
 .btn-primary:hover:not(:disabled) {
@@ -354,7 +450,7 @@ select:focus {
 }
 
 .btn-cancel {
-  padding: 10px 14px;
+  padding: 9px 12px;
   border: 1px solid rgba(239, 68, 68, 0.5);
   border-radius: 8px;
   background: rgba(239, 68, 68, 0.16);
@@ -387,6 +483,7 @@ select:focus {
   background: rgba(56, 189, 248, 0.15);
   color: var(--accent);
   text-transform: uppercase;
+  font-weight: 700;
 }
 
 .badge.completed {
@@ -424,7 +521,7 @@ select:focus {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
   color: var(--muted);
-  max-height: 125px;
+  max-height: 120px;
   overflow-y: auto;
   line-height: 1.45;
 }
@@ -443,17 +540,181 @@ select:focus {
 }
 
 .btn-download {
-  display: block;
-  text-align: center;
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   text-decoration: none;
-  padding: 9px;
+  padding: 9px 12px;
   border-radius: 8px;
   background: var(--success);
   color: #062812;
   font-weight: 700;
-  font-size: 13px;
+  font-size: 12.5px;
 }
 
+/* Analysis KPI Cards & Histograms */
+.empty-state {
+  text-align: center;
+  padding: 20px 14px;
+  gap: 8px;
+}
+
+.an-title {
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.kpi-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.kpi-card {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.kpi-label {
+  font-size: 10px;
+  text-transform: uppercase;
+  color: var(--muted);
+  letter-spacing: 0.04em;
+}
+
+.kpi-card strong {
+  font-size: 15px;
+  color: var(--text);
+}
+
+.kpi-sub {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.histogram {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  height: 78px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 8px 4px;
+}
+
+.hist-col {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  height: 100%;
+  justify-content: flex-end;
+  gap: 3px;
+}
+
+.hist-bar-wrap {
+  width: 100%;
+  flex: 1;
+  display: flex;
+  align-items: flex-end;
+}
+
+.hist-bar {
+  width: 100%;
+  min-height: 2px;
+  border-radius: 3px 3px 0 0;
+  background: linear-gradient(180deg, #38bdf8, #6366f1);
+  transition: height 0.25s ease;
+}
+
+.hist-bar.height-bar {
+  background: linear-gradient(180deg, #f59e0b, #ef4444);
+}
+
+.hist-lbl {
+  font-size: 9.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* Persistent History List */
+.history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.history-card {
+  background: rgba(11, 15, 23, 0.65);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.history-card.active-card {
+  border-color: var(--accent);
+}
+
+.history-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.history-meta {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+.history-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.history-actions button,
+.history-actions a {
+  flex: 1;
+  text-align: center;
+  text-decoration: none;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.history-actions button:hover,
+.history-actions a:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.history-actions .btn-del {
+  flex: 0 0 auto;
+  color: #fca5a5;
+}
+
+.history-actions .btn-del:hover {
+  border-color: var(--error);
+  color: var(--error);
+}
+
+/* Map & Overlays */
 .map-container {
   position: relative;
   height: 100%;
@@ -471,6 +732,32 @@ select:focus {
   top: 14px;
   right: 14px;
   z-index: 1000;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.style-selector {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(19, 26, 38, 0.92);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 4px 8px;
+  backdrop-filter: blur(6px);
+}
+
+.style-selector label {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.style-selector select {
+  width: auto;
+  padding: 4px 6px;
+  font-size: 12px;
+  border-radius: 6px;
 }
 
 .basemap-group {
@@ -509,7 +796,8 @@ select:focus {
   border-radius: 9px;
   padding: 8px 12px;
   display: flex;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 10px;
   font-size: 11px;
   color: var(--text);
   backdrop-filter: blur(6px);
@@ -518,7 +806,7 @@ select:focus {
 .legend-item {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
 }
 
 .swatch {
@@ -548,7 +836,6 @@ select:focus {
   border: 1px solid #38bdf8;
 }
 
-/* Dark theme tweaks for Leaflet tooltips/popups */
 .leaflet-popup-content-wrapper,
 .leaflet-popup-tip {
   background: var(--panel);

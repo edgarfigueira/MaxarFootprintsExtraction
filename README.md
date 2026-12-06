@@ -1,17 +1,23 @@
 # MaxarFootprintsExtraction
 
-Web application and GIS pipeline for extracting, clipping, merging, and exporting building footprints from Microsoft's [GlobalMLBuildingFootprints](https://github.com/microsoft/GlobalMLBuildingFootprints) dataset (derived from Maxar, Vexcel, Airbus, and IGN satellite/aerial imagery).
+Web application and GIS analysis studio for extracting, clipping, filtering, analyzing, and exporting building footprints from Microsoft's [GlobalMLBuildingFootprints](https://github.com/microsoft/GlobalMLBuildingFootprints) dataset (derived from Maxar, Vexcel, Airbus, and IGN imagery).
 
-## Features (v2.1 — Phase 1)
-- **Area of Interest (AOI) Selection**:
-  - **Draw on Map**: Rectangle or polygon drawing directly on the Leaflet map (powered by Leaflet-Geoman).
-  - **Location Search (Nominatim / OSM)**: Search cities, municipalities, or parishes and load their administrative boundary polygons automatically.
-  - **Upload Boundary File**: Import `.geojson`, `.json`, `.gpkg`, `.kml`, or zipped Shapefiles (`.zip`) with automatic reprojection to `EPSG:4326`.
-- **Interactive QuadKey Grid**: Preview intersecting dataset tiles on the map with size estimates and local cache status before downloading.
+## Features (v2.2 — Phase 1 & Phase 2)
+
+### Spatial Selection & Pipeline (Phase 1)
+- **Area of Interest (AOI)**: Draw rectangles/polygons directly on the map (Leaflet-Geoman), search administrative boundaries via Nominatim/OSM, or upload `.geojson`, `.gpkg`, `.kml`, or `.shp.zip`.
+- **Interactive QuadKey Grid**: Preview intersecting tiles on the map with size/time estimates and local cache indicators before downloading.
 - **Spatial Clipping Modes**: Exact polygon clip (`clip`), touching buildings (`intersects`), or centroid inside AOI (`centroid`).
-- **Persistent Disk Tile Cache**: Downloaded `.csv.gz` tiles are cached locally in `cache/tiles/` and reused across runs (with cache stats & clear button in the UI).
-- **Cooperative Task Cancellation**: Cancel running extractions cleanly at any point.
-- **Multiple Export Formats**: GeoPackage (`.gpkg`, recommended), GeoJSON (`.geojson`), and ESRI Shapefile (`.zip`), with clean `height`, `confidence`, `quadkey`, and `location` attributes.
+- **Parallel Downloads + Disk Tile Cache + Cancellation**: Downloads up to 4 tiles concurrently, caches `.csv.gz` tiles in `cache/tiles/`, and supports clean cancellation at any point.
+
+### GIS Analysis, Metrics, Multi-CRS & Persistent History (Phase 2)
+- **Local UTM Metric Enrichment**: Automatically estimates the local UTM zone to compute accurate `area_m2`, `perimeter_m`, `centroid_lat`, and `centroid_lon` columns plus AOI building coverage (`%`).
+- **Attribute Filters (Before & After Extraction)**: Filter by minimum/maximum area ($m^2$), confidence score, and height ($m$), including toggles for unknown values (`-1`).
+- **Metric Statistics & Mini Histograms**: Interactive KPI panel (count, total/mean/median area, AOI occupancy %, mean/max height, mean confidence) and Area/Height distribution histograms.
+- **Geometry Cleaning**: Optional `make_valid` repair and exact WKB deduplication.
+- **Multi-CRS & Modern Formats**: Export in `EPSG:4326`, `EPSG:3763` (PT-TM06/ETRS89), `EPSG:3857`, or `UTM Automatic` across **GeoPackage (`.gpkg`)**, **GeoJSON (`.geojson`)**, **ESRI Shapefile (`.zip`)**, **GeoParquet (`.parquet`)**, **KML (`.kml`)**, and **CSV + WKT (`.csv`)**.
+- **Dynamic Map Styling**: Color buildings on the map by Height, Area, or Confidence with a live legend.
+- **Persistent History (SQLite) & Instant Re-export**: Extractions are stored in `outputs/history.db` with a `master.parquet` dataset so you can reopen jobs, refine filters, or re-export to another format/CRS without re-downloading.
 
 ## Quick Start
 
@@ -29,9 +35,10 @@ Web application and GIS pipeline for extracting, clipping, merging, and exportin
    Navigate to `http://localhost:8000`.
 
 ## Project Structure
-- `backend/extractor.py` — Core geospatial pipeline (QuadKey math, AOI filtering/clipping, disk tile cache, streaming downloads, export).
-- `backend/main.py` — FastAPI server (geocoding proxy, AOI upload, QuadKey grid, cache API, background jobs with cancellation).
-- `frontend/` — Interactive Leaflet.js + Leaflet-Geoman GIS interface (`index.html`, `styles.css`, `app.js`).
+- `backend/extractor.py` — Core GIS pipeline (QuadKeys, parallel downloads, cleaning, UTM metrics, filters, stats/histograms, multi-CRS/format export).
+- `backend/history.py` — SQLite persistent job history (`outputs/history.db`).
+- `backend/main.py` — FastAPI server (geocoding, AOI upload, QuadKey grid, cache API, extraction, instant re-export, history CRUD).
+- `frontend/` — 3-tab GIS Studio web interface (`index.html`, `styles.css`, `app.js`).
 - `0_CreateDirs.py` .. `3rd_ConversionGeojsonToShapefile.py` — Original step-by-step scripts kept for reference.
 
 ## Contact

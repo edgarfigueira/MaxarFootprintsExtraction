@@ -1,12 +1,15 @@
 """
-FastAPI backend for MaxarFootprintsExtraction web application (Phase 1).
+FastAPI backend for MaxarFootprintsExtraction web application (Phase 2).
 """
 
 from __future__ import annotations
 
+import re
+import shutil
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
@@ -23,7 +26,15 @@ from backend.extractor import (
     get_quadkeys_geojson,
     list_available_countries,
     parse_uploaded_aoi,
+    reexport_from_master,
     run_extraction_pipeline,
+)
+from backend.history import (
+    delete_job_record,
+    get_job,
+    init_db,
+    list_jobs,
+    save_job,
 )
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -31,17 +42,18 @@ OUTPUTS_DIR = BASE_DIR / "outputs"
 FRONTEND_DIR = BASE_DIR / "frontend"
 
 OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+init_db()
 
-app = FastAPI(title="Maxar Footprints Extraction", version="2.1.0")
+app = FastAPI(title="Maxar Footprints Extraction", version="2.2.0")
 executor = ThreadPoolExecutor(max_workers=2)
 
-# In-memory job store and cancellation events
-jobs: dict[str, dict[str, Any]] = {}
+# Active in-memory jobs & cancellation events (persisted to SQLite on state transitions)
+active_jobs: dict[str, dict[str, Any]] = {}
 job_cancel_events: dict[str, threading.Event] = {}
 
 NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
 NOMINATIM_HEADERS = {
-    "User-Agent": "MaxarFootprintsExtraction/2.1 (https://github.com/edgarfigueira/MaxarFootprintsExtraction)",
+    "User-Agent": "MaxarFootprintsExtraction/2.2 (https://github.com/edgarfigueira/MaxarFootprintsExtraction)",
     "Accept-Language": "pt,en;q=0.8",
 }
 
@@ -53,6 +65,19 @@ FAVICON_SVG = (
     "</svg>"
 )
 
+FormatType = Literal["geojson", "gpkg", "shp", "parquet", "kml", "csv"]
+CRSType = Literal["EPSG:4326", "EPSG:3763", "EPSG:3857", "utm_auto"]
+
+
+class FilterParams(BaseModel):
+    min_area_m2: float | None = Field(default=None, ge=0)
+    max_area_m2: float | None = Field(default=None, ge=0)
+    min_confidence: float | None = Field(default=None, ge=0, le=1)
+    min_height_m: float | None = Field(default=None, ge=0)
+    max_height_m: float | None = Field(default=None, ge=0)
+    include_unknown_height: bool = True
+    include_unknown_confidence: bool = True
+
 
 class QuadkeysRequest(BaseModel):
     country: str | None = None
@@ -60,12 +85,24 @@ class QuadkeysRequest(BaseModel):
 
 
 class ExtractRequest(BaseModel):
+    label: str | None = None
     country: str | None = None
     aoi_geojson: dict[str, Any] | None = None
     clip_mode: Literal["clip", "intersects", "centroid"] = "clip"
-    output_format: Literal["geojson", "gpkg", "shp"] = "gpkg"
+    output_format: FormatType = "gpkg"
+    target_crs: CRSType = "EPSG:4326"
+    add_metrics: bool = True
+    clean_geometries: bool = True
+    filters: FilterParams = Field(default_factory=FilterParams)
     max_tiles: int | None = Field(default=None, ge=1)
     use_cache: bool = True
+
+
+class ReexportRequest(BaseModel):
+    output_format: FormatType = "gpkg"
+    target_crs: CRSType = "EPSG:4326"
+    add_metrics: bool = True
+    filters: FilterParams = Field(default_factory=FilterParams)
 
 
 def _bbox_to_polygon_geojson(bbox: list[str]) -> dict[str, Any]:
@@ -85,15 +122,22 @@ def _bbox_to_polygon_geojson(bbox: list[str]) -> dict[str, Any]:
     }
 
 
+def _resolve_job(job_id: str) -> dict[str, Any] | None:
+    return active_jobs.get(job_id) or get_job(job_id)
+
+
 def _run_job(job_id: str, req: ExtractRequest, cancel_event: threading.Event) -> None:
-    job = jobs[job_id]
+    job = active_jobs[job_id]
     if cancel_event.is_set():
         job["status"] = "cancelled"
+        job["step"] = "cancelled"
         job["message"] = "Job cancelled before starting."
         job["logs"].append("[CANCELLED] Job cancelled before starting.")
+        save_job(job)
         return
 
     job["status"] = "running"
+    save_job(job)
 
     def on_progress(percent: int, step: str, message: str) -> None:
         job["progress"] = percent
@@ -108,6 +152,10 @@ def _run_job(job_id: str, req: ExtractRequest, cancel_event: threading.Event) ->
             country=req.country,
             aoi_geojson=req.aoi_geojson,
             clip_mode=req.clip_mode,
+            target_crs=req.target_crs,
+            add_metrics=req.add_metrics,
+            clean_geometries=req.clean_geometries,
+            filters=req.filters.model_dump(),
             max_tiles=req.max_tiles,
             use_cache=req.use_cache,
             progress_callback=on_progress,
@@ -115,6 +163,7 @@ def _run_job(job_id: str, req: ExtractRequest, cancel_event: threading.Event) ->
         )
         job["status"] = "completed"
         job["progress"] = 100
+        job["resolved_crs"] = result["resolved_crs"]
         job["result"] = result
     except ExtractionCancelledError:
         job["status"] = "cancelled"
@@ -126,6 +175,10 @@ def _run_job(job_id: str, req: ExtractRequest, cancel_event: threading.Event) ->
         job["step"] = "failed"
         job["message"] = str(exc)
         job["logs"].append(f"[ERROR] {exc}")
+    finally:
+        save_job(job)
+        active_jobs.pop(job_id, None)
+        job_cancel_events.pop(job_id, None)
 
 
 @app.get("/favicon.ico", include_in_schema=False)
@@ -202,7 +255,7 @@ async def api_upload_aoi(file: UploadFile = File(...)):
 
 @app.post("/api/quadkeys")
 def api_quadkeys(req: QuadkeysRequest):
-    """Return QuadKey grid GeoJSON and download size estimate for a country or AOI."""
+    """Return QuadKey grid GeoJSON and download/time estimates for a country or AOI."""
     if not req.country and not req.aoi_geojson:
         raise HTTPException(
             status_code=400, detail="Provide either 'country' or 'aoi_geojson'."
@@ -223,6 +276,20 @@ def api_cache_clear():
     return clear_tile_cache()
 
 
+@app.get("/api/jobs")
+def api_list_jobs(limit: int = Query(default=50, ge=1, le=200)):
+    """List persistent extraction history (merged with live in-progress jobs)."""
+    persisted = list_jobs(limit=limit)
+    by_id = {j["job_id"]: j for j in persisted}
+    for jid, live in active_jobs.items():
+        compact = {k: v for k, v in live.items() if k != "aoi_geojson"}
+        by_id[jid] = compact
+    merged = sorted(
+        by_id.values(), key=lambda x: x.get("created_at", ""), reverse=True
+    )
+    return {"jobs": merged[:limit]}
+
+
 @app.post("/api/extract")
 def api_extract(req: ExtractRequest):
     if not req.country and not req.aoi_geojson:
@@ -235,12 +302,21 @@ def api_extract(req: ExtractRequest):
     cancel_event = threading.Event()
     job_cancel_events[job_id] = cancel_event
 
-    jobs[job_id] = {
+    label = req.label or req.country or "Área personalizada (AOI)"
+    job: dict[str, Any] = {
         "job_id": job_id,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "label": label,
         "country": req.country,
         "has_aoi": req.aoi_geojson is not None,
+        "aoi_geojson": req.aoi_geojson,
         "clip_mode": req.clip_mode,
         "output_format": req.output_format,
+        "target_crs": req.target_crs,
+        "resolved_crs": None,
+        "add_metrics": req.add_metrics,
+        "clean_geometries": req.clean_geometries,
+        "filters": req.filters.model_dump(),
         "max_tiles": req.max_tiles,
         "use_cache": req.use_cache,
         "status": "queued",
@@ -250,28 +326,100 @@ def api_extract(req: ExtractRequest):
         "logs": ["Job queued..."],
         "result": None,
     }
+    active_jobs[job_id] = job
+    save_job(job)
+
     executor.submit(_run_job, job_id, req, cancel_event)
     return {"job_id": job_id}
 
 
 @app.post("/api/jobs/{job_id}/cancel")
 def api_job_cancel(job_id: str):
-    job = jobs.get(job_id)
+    job = active_jobs.get(job_id)
     event = job_cancel_events.get(job_id)
     if not job or not event:
-        raise HTTPException(status_code=404, detail="Job not found")
-    if job["status"] in ("completed", "failed", "cancelled"):
-        return {"status": job["status"], "message": "Job already finished."}
+        existing = get_job(job_id)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Job not found")
+        return {"status": existing["status"], "message": "Job already finished."}
 
     event.set()
     job["status"] = "cancelling"
     job["logs"].append("[INFO] Cancellation requested...")
+    save_job(job)
     return {"status": "cancelling", "message": "Cancellation signal sent."}
+
+
+@app.post("/api/jobs/{job_id}/reexport")
+def api_job_reexport(job_id: str, req: ReexportRequest):
+    """Apply new attribute filters, format, or CRS to a completed job without re-downloading tiles."""
+    job = _resolve_job(job_id)
+    if not job or job.get("status") != "completed" or not job.get("result"):
+        raise HTTPException(
+            status_code=400, detail="Only completed jobs can be re-exported."
+        )
+
+    old_res = job["result"]
+    safe_name = (
+        re.sub(r"[^a-z0-9_]+", "_", (job.get("label") or job.get("country") or "aoi").lower()).strip("_")
+        or "aoi"
+    )
+    utm_crs = old_res.get("utm_crs") or "EPSG:3857"
+    aoi_area_m2 = old_res.get("aoi_area_m2")
+
+    try:
+        new_res = reexport_from_master(
+            output_dir=OUTPUTS_DIR / job_id,
+            safe_name=safe_name,
+            output_format=req.output_format,
+            target_crs=req.target_crs,
+            filters=req.filters.model_dump(),
+            add_metrics=req.add_metrics,
+            utm_crs=utm_crs,
+            aoi_area_m2=aoi_area_m2,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Re-export failed: {exc}")
+
+    # Preserve tile_count / cached_hits / removed_invalid_count from initial extraction
+    merged_result = {**old_res, **new_res}
+    job["output_format"] = req.output_format
+    job["target_crs"] = req.target_crs
+    job["resolved_crs"] = new_res["resolved_crs"]
+    job["add_metrics"] = req.add_metrics
+    job["filters"] = req.filters.model_dump()
+    job["result"] = merged_result
+    job["logs"].append(
+        f"[RE-EXPORT] {new_res['feature_count']:,} footprints -> {req.output_format.upper()} ({new_res['resolved_crs']})"
+    )
+    save_job(job)
+    return job
+
+
+@app.delete("/api/jobs/{job_id}")
+def api_job_delete(job_id: str):
+    """Delete a job from persistent history and remove its output files from disk."""
+    event = job_cancel_events.get(job_id)
+    if event:
+        event.set()
+    active_jobs.pop(job_id, None)
+    job_cancel_events.pop(job_id, None)
+
+    deleted = delete_job_record(job_id)
+    job_dir = OUTPUTS_DIR / job_id
+    if job_dir.exists():
+        shutil.rmtree(job_dir, ignore_errors=True)
+
+    if not deleted and not job_dir.exists():
+        raise HTTPException(status_code=404, detail="Job not found")
+    return {"deleted": True, "job_id": job_id}
 
 
 @app.get("/api/jobs/{job_id}")
 def api_job_status(job_id: str):
-    job = jobs.get(job_id)
+    job = _resolve_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
     return job
@@ -279,8 +427,8 @@ def api_job_status(job_id: str):
 
 @app.get("/api/jobs/{job_id}/preview")
 def api_job_preview(job_id: str):
-    job = jobs.get(job_id)
-    if not job or job.get("status") != "completed":
+    job = _resolve_job(job_id)
+    if not job or job.get("status") != "completed" or not job.get("result"):
         raise HTTPException(status_code=404, detail="Preview not available")
     preview_file = Path(job["result"]["preview_file"])
     if not preview_file.exists():
@@ -290,8 +438,8 @@ def api_job_preview(job_id: str):
 
 @app.get("/api/jobs/{job_id}/download")
 def api_job_download(job_id: str):
-    job = jobs.get(job_id)
-    if not job or job.get("status") != "completed":
+    job = _resolve_job(job_id)
+    if not job or job.get("status") != "completed" or not job.get("result"):
         raise HTTPException(status_code=404, detail="Download not available")
     output_file = Path(job["result"]["output_file"])
     if not output_file.exists():

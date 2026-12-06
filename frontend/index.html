@@ -24,162 +24,421 @@
         <div class="brand-icon">◈</div>
         <div>
           <h1>Maxar Footprints</h1>
-          <p>Global ML Building Extraction • v2.1</p>
+          <p>GIS Extraction &amp; Analysis Studio • v2.2</p>
         </div>
       </header>
 
-      <!-- Mode Switcher -->
-      <div class="segmented-control" role="tablist">
-        <button id="tab-aoi" class="seg-btn active" data-mode="aoi">
-          Área (AOI)
+      <!-- Main Sidebar Navigation -->
+      <nav class="nav-tabs" role="tablist">
+        <button id="nav-extract" class="nav-tab active" data-tab="extract">
+          Extrair
         </button>
-        <button id="tab-country" class="seg-btn" data-mode="country">
-          País Inteiro
+        <button id="nav-analysis" class="nav-tab" data-tab="analysis">
+          Análise
         </button>
-      </div>
+        <button id="nav-history" class="nav-tab" data-tab="history">
+          Histórico <span id="history-count" class="pill-count">0</span>
+        </button>
+      </nav>
 
-      <!-- AOI Mode Panel -->
-      <section id="panel-aoi" class="panel">
-        <label for="place-search">1. Pesquisar Local (Nominatim / OSM)</label>
-        <div class="input-row">
+      <!-- ================= TAB 1: EXTRACT ================= -->
+      <div id="view-extract" class="tab-view">
+        <div class="segmented-control">
+          <button id="tab-aoi" class="seg-btn active" data-mode="aoi">
+            Área (AOI)
+          </button>
+          <button id="tab-country" class="seg-btn" data-mode="country">
+            País Inteiro
+          </button>
+        </div>
+
+        <!-- AOI Mode -->
+        <section id="panel-aoi" class="panel">
+          <label for="place-search">1. Pesquisar Local (Nominatim / OSM)</label>
+          <div class="input-row">
+            <input
+              id="place-search"
+              type="text"
+              placeholder="Ex: Coimbra, Freguesia de Benfica, Porto..."
+              autocomplete="off"
+            />
+            <button id="place-search-btn" class="btn-secondary" type="button">
+              Buscar
+            </button>
+          </div>
+          <div id="geocode-results" class="geocode-results hidden"></div>
+
+          <label class="mt">2. Desenhar no Mapa</label>
+          <div class="tool-row">
+            <button id="draw-rect-btn" class="btn-tool" type="button">
+              ▭ Retângulo
+            </button>
+            <button id="draw-poly-btn" class="btn-tool" type="button">
+              ⬠ Polígono
+            </button>
+            <button id="clear-aoi-btn" class="btn-tool btn-danger-ghost" type="button">
+              ✕ Limpar
+            </button>
+          </div>
+
+          <label class="mt" for="aoi-file-input">3. Ou Carregar Limite</label>
+          <label class="file-drop" for="aoi-file-input">
+            <span id="aoi-file-label">Selecionar .geojson, .gpkg, .kml ou .zip</span>
+            <input
+              id="aoi-file-input"
+              type="file"
+              accept=".geojson,.json,.gpkg,.kml,.zip"
+              hidden
+            />
+          </label>
+
+          <div id="aoi-active-box" class="aoi-active hidden">
+            <span id="aoi-summary-text">AOI ativa</span>
+          </div>
+
+          <label for="clip-mode" class="mt">Modo de Recorte Espacial</label>
+          <select id="clip-mode">
+            <option value="clip" selected>Recorte exato pelo polígono (Clip)</option>
+            <option value="intersects">Edifícios inteiros que tocam a AOI</option>
+            <option value="centroid">Apenas edifícios com centroide na AOI</option>
+          </select>
+        </section>
+
+        <!-- Country Mode -->
+        <section id="panel-country" class="panel hidden">
+          <label for="country-search">País / Região</label>
           <input
-            id="place-search"
+            id="country-search"
             type="text"
-            placeholder="Ex: Coimbra, Freguesia de Benfica, Porto..."
+            placeholder="Pesquisar país (ex: Portugal)..."
             autocomplete="off"
           />
-          <button id="place-search-btn" class="btn-secondary" type="button">
-            Buscar
-          </button>
-        </div>
-        <div id="geocode-results" class="geocode-results hidden"></div>
+          <select id="country-select" size="5"></select>
+          <div id="country-info" class="hint">A carregar regiões disponíveis...</div>
 
-        <label class="mt">2. Desenhar no Mapa</label>
-        <div class="tool-row">
-          <button id="draw-rect-btn" class="btn-tool" type="button">
-            ▭ Retângulo
-          </button>
-          <button id="draw-poly-btn" class="btn-tool" type="button">
-            ⬠ Polígono
-          </button>
-          <button id="clear-aoi-btn" class="btn-tool btn-danger-ghost" type="button">
-            ✕ Limpar
-          </button>
-        </div>
-
-        <label class="mt" for="aoi-file-input">3. Ou Carregar Ficheiro Limite</label>
-        <label class="file-drop" for="aoi-file-input">
-          <span id="aoi-file-label">Selecionar .geojson, .gpkg, .kml ou .zip</span>
+          <label for="max-tiles" class="mt">Limite de Tiles (opcional)</label>
           <input
-            id="aoi-file-input"
-            type="file"
-            accept=".geojson,.json,.gpkg,.kml,.zip"
-            hidden
+            id="max-tiles"
+            type="number"
+            min="1"
+            placeholder="Vazio = todos os tiles"
+            value="2"
           />
-        </label>
+        </section>
 
-        <div id="aoi-active-box" class="aoi-active hidden">
-          <span id="aoi-summary-text">AOI ativa</span>
+        <!-- QuadKey Grid & Estimate -->
+        <section id="quadkey-panel" class="panel hidden">
+          <div class="panel-row-between">
+            <label>Grelha QuadKey</label>
+            <label class="checkbox-inline">
+              <input id="toggle-quadkeys" type="checkbox" checked />
+              <span>Mostrar no mapa</span>
+            </label>
+          </div>
+          <div id="quadkey-summary" class="estimate-card">
+            Seleciona uma área para calcular os tiles.
+          </div>
+        </section>
+
+        <!-- Pre-extraction Attribute Filters -->
+        <details class="panel collapsible">
+          <summary>Filtros de Atributos (Área, Confiança, Altura)</summary>
+          <div class="collapsible-body">
+            <div class="grid-2">
+              <div>
+                <label for="f-min-area">Área Mín. (m²)</label>
+                <input id="f-min-area" type="number" min="0" step="1" placeholder="Ex: 15" />
+              </div>
+              <div>
+                <label for="f-max-area">Área Máx. (m²)</label>
+                <input id="f-max-area" type="number" min="0" step="1" placeholder="Sem limite" />
+              </div>
+            </div>
+
+            <div class="mt">
+              <div class="panel-row-between">
+                <label for="f-min-conf">Confiança Mínima</label>
+                <span id="f-min-conf-val" class="hint-strong">0%</span>
+              </div>
+              <input id="f-min-conf" type="range" min="0" max="100" value="0" />
+            </div>
+
+            <div class="grid-2 mt">
+              <div>
+                <label for="f-min-height">Altura Mín. (m)</label>
+                <input id="f-min-height" type="number" min="0" step="0.5" placeholder="Qualquer" />
+              </div>
+              <div>
+                <label for="f-max-height">Altura Máx. (m)</label>
+                <input id="f-max-height" type="number" min="0" step="0.5" placeholder="Sem limite" />
+              </div>
+            </div>
+
+            <label class="checkbox-inline mt">
+              <input id="f-inc-unknown-h" type="checkbox" checked />
+              <span>Incluir edifícios sem altura (-1)</span>
+            </label>
+            <label class="checkbox-inline">
+              <input id="f-inc-unknown-c" type="checkbox" checked />
+              <span>Incluir edifícios sem confiança (-1)</span>
+            </label>
+          </div>
+        </details>
+
+        <!-- Export, CRS & Processing Options -->
+        <section class="panel">
+          <div class="grid-2">
+            <div>
+              <label for="format-select">Formato</label>
+              <select id="format-select">
+                <option value="gpkg" selected>GeoPackage (.gpkg)</option>
+                <option value="geojson">GeoJSON (.geojson)</option>
+                <option value="shp">Shapefile (.zip)</option>
+                <option value="parquet">GeoParquet (.parquet)</option>
+                <option value="kml">KML (.kml)</option>
+                <option value="csv">CSV + WKT (.csv)</option>
+              </select>
+            </div>
+            <div>
+              <label for="crs-select">Sistema CRS</label>
+              <select id="crs-select">
+                <option value="EPSG:4326" selected>EPSG:4326 (WGS84)</option>
+                <option value="EPSG:3763">EPSG:3763 (PT-TM06)</option>
+                <option value="utm_auto">UTM Automático</option>
+                <option value="EPSG:3857">EPSG:3857 (Mercator)</option>
+              </select>
+            </div>
+          </div>
+
+          <label class="checkbox-inline mt">
+            <input id="opt-add-metrics" type="checkbox" checked />
+            <span>Adicionar colunas <code>area_m2</code>, <code>perimeter_m</code>, centroides</span>
+          </label>
+          <label class="checkbox-inline">
+            <input id="opt-clean-geom" type="checkbox" checked />
+            <span>Limpeza geométrica (<code>make_valid</code> &amp; duplicados)</span>
+          </label>
+
+          <div class="cache-row mt">
+            <label class="checkbox-inline">
+              <input id="use-cache" type="checkbox" checked />
+              <span>Cache local de tiles</span>
+            </label>
+            <button id="clear-cache-btn" class="btn-link" type="button">
+              Limpar cache
+            </button>
+          </div>
+          <div id="cache-stats" class="hint">Cache: a verificar...</div>
+
+          <div class="action-row mt">
+            <button id="start-btn" class="btn-primary" disabled>
+              Iniciar Extração
+            </button>
+            <button id="cancel-btn" class="btn-cancel hidden" type="button">
+              Cancelar
+            </button>
+          </div>
+        </section>
+
+        <!-- Progress & Logs -->
+        <section id="status-panel" class="panel hidden">
+          <div class="status-header">
+            <span id="status-badge" class="badge">Queued</span>
+            <span id="status-pct">0%</span>
+          </div>
+          <div class="progress-track">
+            <div id="progress-bar" class="progress-fill"></div>
+          </div>
+          <div id="log-box" class="log-box"></div>
+
+          <div id="result-actions" class="result-actions hidden">
+            <div id="result-stats" class="stats"></div>
+            <div class="action-row">
+              <a id="download-btn" class="btn-download" href="#" download>
+                Descarregar
+              </a>
+              <button id="open-analysis-btn" class="btn-secondary" type="button">
+                Ver Análise →
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- ================= TAB 2: ANALYSIS ================= -->
+      <div id="view-analysis" class="tab-view hidden">
+        <div id="analysis-empty" class="panel empty-state">
+          <p>Nenhuma extração selecionada.</p>
+          <span class="hint">
+            Executa uma extração ou abre uma entrada no separador <b>Histórico</b> para ver estatísticas métricas, histogramas e filtros pós-extração.
+          </span>
         </div>
 
-        <label for="clip-mode" class="mt">Modo de Recorte Espacial</label>
-        <select id="clip-mode">
-          <option value="clip" selected>Recorte exato pelo polígono (Clip)</option>
-          <option value="intersects">Edifícios inteiros que tocam a AOI</option>
-          <option value="centroid">Apenas edifícios com centroide na AOI</option>
-        </select>
-      </section>
+        <div id="analysis-content" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
+          <section class="panel">
+            <div class="panel-row-between">
+              <div>
+                <div id="an-title" class="an-title">—</div>
+                <div id="an-subtitle" class="hint">—</div>
+              </div>
+              <span id="an-utm-badge" class="badge">UTM</span>
+            </div>
 
-      <!-- Country Mode Panel -->
-      <section id="panel-country" class="panel hidden">
-        <label for="country-search">País / Região</label>
-        <input
-          id="country-search"
-          type="text"
-          placeholder="Pesquisar país (ex: Portugal)..."
-          autocomplete="off"
-        />
-        <select id="country-select" size="5"></select>
-        <div id="country-info" class="hint">A carregar regiões disponíveis...</div>
+            <div class="kpi-grid mt">
+              <div class="kpi-card">
+                <span class="kpi-label">Edifícios</span>
+                <strong id="kpi-count">—</strong>
+                <span id="kpi-filtered" class="kpi-sub"></span>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">Área Implantada</span>
+                <strong id="kpi-total-area">—</strong>
+                <span id="kpi-total-km2" class="kpi-sub"></span>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">Área Média</span>
+                <strong id="kpi-mean-area">—</strong>
+                <span id="kpi-median-area" class="kpi-sub"></span>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">Ocupação AOI</span>
+                <strong id="kpi-coverage">—</strong>
+                <span id="kpi-aoi-area" class="kpi-sub"></span>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">Altura Média</span>
+                <strong id="kpi-mean-height">—</strong>
+                <span id="kpi-max-height" class="kpi-sub"></span>
+              </div>
+              <div class="kpi-card">
+                <span class="kpi-label">Confiança Média</span>
+                <strong id="kpi-mean-conf">—</strong>
+                <span id="kpi-conf-cov" class="kpi-sub"></span>
+              </div>
+            </div>
+          </section>
 
-        <label for="max-tiles" class="mt">Limite de Tiles (opcional)</label>
-        <input
-          id="max-tiles"
-          type="number"
-          min="1"
-          placeholder="Vazio = todos os tiles"
-          value="2"
-        />
-      </section>
+          <!-- Histograms -->
+          <section class="panel">
+            <label>Distribuição de Área (m²)</label>
+            <div id="hist-area" class="histogram"></div>
 
-      <!-- QuadKey Estimate Panel -->
-      <section id="quadkey-panel" class="panel hidden">
+            <label class="mt">Distribuição de Altura (m)</label>
+            <div id="hist-height" class="histogram"></div>
+          </section>
+
+          <!-- Post-Extraction Filters & Instant Re-export -->
+          <section class="panel">
+            <label>Refinar Filtros &amp; Re-exportar (sem descarregar)</label>
+
+            <div class="grid-2">
+              <div>
+                <label for="re-min-area">Área Mín. (m²)</label>
+                <input id="re-min-area" type="number" min="0" step="1" placeholder="Ex: 15" />
+              </div>
+              <div>
+                <label for="re-max-area">Área Máx. (m²)</label>
+                <input id="re-max-area" type="number" min="0" step="1" placeholder="Sem limite" />
+              </div>
+            </div>
+
+            <div class="mt">
+              <div class="panel-row-between">
+                <label for="re-min-conf">Confiança Mínima</label>
+                <span id="re-min-conf-val" class="hint-strong">0%</span>
+              </div>
+              <input id="re-min-conf" type="range" min="0" max="100" value="0" />
+            </div>
+
+            <div class="grid-2 mt">
+              <div>
+                <label for="re-min-height">Altura Mín. (m)</label>
+                <input id="re-min-height" type="number" min="0" step="0.5" placeholder="Qualquer" />
+              </div>
+              <div>
+                <label for="re-max-height">Altura Máx. (m)</label>
+                <input id="re-max-height" type="number" min="0" step="0.5" placeholder="Sem limite" />
+              </div>
+            </div>
+
+            <label class="checkbox-inline mt">
+              <input id="re-inc-unknown-h" type="checkbox" checked />
+              <span>Incluir sem altura (-1)</span>
+            </label>
+            <label class="checkbox-inline">
+              <input id="re-inc-unknown-c" type="checkbox" checked />
+              <span>Incluir sem confiança (-1)</span>
+            </label>
+
+            <div class="grid-2 mt">
+              <div>
+                <label for="re-format">Formato</label>
+                <select id="re-format">
+                  <option value="gpkg">GeoPackage (.gpkg)</option>
+                  <option value="geojson">GeoJSON (.geojson)</option>
+                  <option value="shp">Shapefile (.zip)</option>
+                  <option value="parquet">GeoParquet (.parquet)</option>
+                  <option value="kml">KML (.kml)</option>
+                  <option value="csv">CSV + WKT (.csv)</option>
+                </select>
+              </div>
+              <div>
+                <label for="re-crs">Sistema CRS</label>
+                <select id="re-crs">
+                  <option value="EPSG:4326">EPSG:4326 (WGS84)</option>
+                  <option value="EPSG:3763">EPSG:3763 (PT-TM06)</option>
+                  <option value="utm_auto">UTM Automático</option>
+                  <option value="EPSG:3857">EPSG:3857 (Mercator)</option>
+                </select>
+              </div>
+            </div>
+
+            <label class="checkbox-inline mt">
+              <input id="re-add-metrics" type="checkbox" checked />
+              <span>Incluir métricas (area_m2, perimeter_m, centroides)</span>
+            </label>
+
+            <div class="action-row mt">
+              <button id="reexport-btn" class="btn-primary" type="button">
+                Aplicar &amp; Re-exportar
+              </button>
+              <a id="an-download-btn" class="btn-download" href="#" download>
+                Descarregar
+              </a>
+            </div>
+            <div id="reexport-msg" class="hint"></div>
+          </section>
+        </div>
+      </div>
+
+      <!-- ================= TAB 3: HISTORY ================= -->
+      <div id="view-history" class="tab-view hidden">
         <div class="panel-row-between">
-          <label>Grelha QuadKey</label>
-          <label class="checkbox-inline">
-            <input id="toggle-quadkeys" type="checkbox" checked />
-            <span>Mostrar no mapa</span>
-          </label>
-        </div>
-        <div id="quadkey-summary" class="estimate-card">
-          Seleciona uma área para calcular os tiles.
-        </div>
-      </section>
-
-      <!-- Export & Cache Panel -->
-      <section class="panel">
-        <label for="format-select">Formato de Exportação</label>
-        <select id="format-select">
-          <option value="gpkg" selected>GeoPackage (.gpkg) — Recomendado</option>
-          <option value="geojson">GeoJSON (.geojson)</option>
-          <option value="shp">ESRI Shapefile (.zip)</option>
-        </select>
-
-        <div class="cache-row mt">
-          <label class="checkbox-inline">
-            <input id="use-cache" type="checkbox" checked />
-            <span>Cache local de tiles</span>
-          </label>
-          <button id="clear-cache-btn" class="btn-link" type="button">
-            Limpar cache
+          <label>Extrações Guardadas (SQLite)</label>
+          <button id="refresh-history-btn" class="btn-link" type="button">
+            Atualizar
           </button>
         </div>
-        <div id="cache-stats" class="hint">Cache: a verificar...</div>
-
-        <div class="action-row mt">
-          <button id="start-btn" class="btn-primary" disabled>
-            Iniciar Extração
-          </button>
-          <button id="cancel-btn" class="btn-cancel hidden" type="button">
-            Cancelar
-          </button>
+        <div id="history-list" class="history-list">
+          <div class="hint">A carregar histórico...</div>
         </div>
-      </section>
-
-      <!-- Status & Logs Panel -->
-      <section id="status-panel" class="panel hidden">
-        <div class="status-header">
-          <span id="status-badge" class="badge">Queued</span>
-          <span id="status-pct">0%</span>
-        </div>
-        <div class="progress-track">
-          <div id="progress-bar" class="progress-fill"></div>
-        </div>
-        <div id="log-box" class="log-box"></div>
-
-        <div id="result-actions" class="result-actions hidden">
-          <div id="result-stats" class="stats"></div>
-          <a id="download-btn" class="btn-download" href="#" download>
-            Descarregar Dataset
-          </a>
-        </div>
-      </section>
+      </div>
     </aside>
 
     <main class="map-container">
       <div id="map"></div>
 
       <div class="map-overlay-top">
+        <div class="style-selector">
+          <label for="color-by-select">Cor:</label>
+          <select id="color-by-select">
+            <option value="uniform" selected>Uniforme</option>
+            <option value="height">Altura (m)</option>
+            <option value="area">Área (m²)</option>
+            <option value="confidence">Confiança (%)</option>
+          </select>
+        </div>
+
         <div class="basemap-group">
           <button class="btn-chip active" data-basemap="dark">Escuro</button>
           <button class="btn-chip" data-basemap="satellite">Satélite</button>
@@ -187,19 +446,11 @@
         </div>
       </div>
 
-      <div class="map-legend">
-        <div class="legend-item">
-          <span class="swatch swatch-aoi"></span> AOI
-        </div>
-        <div class="legend-item">
-          <span class="swatch swatch-qk"></span> QuadKey (remoto)
-        </div>
-        <div class="legend-item">
-          <span class="swatch swatch-qk-cached"></span> QuadKey (cache)
-        </div>
-        <div class="legend-item">
-          <span class="swatch swatch-bldg"></span> Edifícios
-        </div>
+      <div id="map-legend" class="map-legend">
+        <div class="legend-item"><span class="swatch swatch-aoi"></span> AOI</div>
+        <div class="legend-item"><span class="swatch swatch-qk"></span> QuadKey</div>
+        <div class="legend-item"><span class="swatch swatch-qk-cached"></span> Cache</div>
+        <div class="legend-item"><span class="swatch swatch-bldg"></span> Edifícios</div>
       </div>
     </main>
   </div>

@@ -1,4 +1,10 @@
-// DOM Elements
+// ================= DOM ELEMENTS =================
+const navTabs = document.querySelectorAll(".nav-tab");
+const viewExtract = document.getElementById("view-extract");
+const viewAnalysis = document.getElementById("view-analysis");
+const viewHistory = document.getElementById("view-history");
+const historyCountBadge = document.getElementById("history-count");
+
 const tabAoi = document.getElementById("tab-aoi");
 const tabCountry = document.getElementById("tab-country");
 const panelAoi = document.getElementById("panel-aoi");
@@ -25,7 +31,20 @@ const quadkeyPanel = document.getElementById("quadkey-panel");
 const toggleQuadkeys = document.getElementById("toggle-quadkeys");
 const quadkeySummary = document.getElementById("quadkey-summary");
 
+// Pre-extraction filters & options
+const fMinArea = document.getElementById("f-min-area");
+const fMaxArea = document.getElementById("f-max-area");
+const fMinConf = document.getElementById("f-min-conf");
+const fMinConfVal = document.getElementById("f-min-conf-val");
+const fMinHeight = document.getElementById("f-min-height");
+const fMaxHeight = document.getElementById("f-max-height");
+const fIncUnknownH = document.getElementById("f-inc-unknown-h");
+const fIncUnknownC = document.getElementById("f-inc-unknown-c");
+
 const formatSelect = document.getElementById("format-select");
+const crsSelect = document.getElementById("crs-select");
+const optAddMetrics = document.getElementById("opt-add-metrics");
+const optCleanGeom = document.getElementById("opt-clean-geom");
 const useCacheCheckbox = document.getElementById("use-cache");
 const clearCacheBtn = document.getElementById("clear-cache-btn");
 const cacheStatsEl = document.getElementById("cache-stats");
@@ -41,21 +60,65 @@ const logBox = document.getElementById("log-box");
 const resultActions = document.getElementById("result-actions");
 const resultStats = document.getElementById("result-stats");
 const downloadBtn = document.getElementById("download-btn");
+const openAnalysisBtn = document.getElementById("open-analysis-btn");
 
-// App State
-let selectionMode = "aoi"; // "aoi" | "country"
+// Analysis tab elements
+const analysisEmpty = document.getElementById("analysis-empty");
+const analysisContent = document.getElementById("analysis-content");
+const anTitle = document.getElementById("an-title");
+const anSubtitle = document.getElementById("an-subtitle");
+const anUtmBadge = document.getElementById("an-utm-badge");
+const kpiCount = document.getElementById("kpi-count");
+const kpiFiltered = document.getElementById("kpi-filtered");
+const kpiTotalArea = document.getElementById("kpi-total-area");
+const kpiTotalKm2 = document.getElementById("kpi-total-km2");
+const kpiMeanArea = document.getElementById("kpi-mean-area");
+const kpiMedianArea = document.getElementById("kpi-median-area");
+const kpiCoverage = document.getElementById("kpi-coverage");
+const kpiAoiArea = document.getElementById("kpi-aoi-area");
+const kpiMeanHeight = document.getElementById("kpi-mean-height");
+const kpiMaxHeight = document.getElementById("kpi-max-height");
+const kpiMeanConf = document.getElementById("kpi-mean-conf");
+const kpiConfCov = document.getElementById("kpi-conf-cov");
+const histArea = document.getElementById("hist-area");
+const histHeight = document.getElementById("hist-height");
+
+const reMinArea = document.getElementById("re-min-area");
+const reMaxArea = document.getElementById("re-max-area");
+const reMinConf = document.getElementById("re-min-conf");
+const reMinConfVal = document.getElementById("re-min-conf-val");
+const reMinHeight = document.getElementById("re-min-height");
+const reMaxHeight = document.getElementById("re-max-height");
+const reIncUnknownH = document.getElementById("re-inc-unknown-h");
+const reIncUnknownC = document.getElementById("re-inc-unknown-c");
+const reFormat = document.getElementById("re-format");
+const reCrs = document.getElementById("re-crs");
+const reAddMetrics = document.getElementById("re-add-metrics");
+const reexportBtn = document.getElementById("reexport-btn");
+const anDownloadBtn = document.getElementById("an-download-btn");
+const reexportMsg = document.getElementById("reexport-msg");
+
+// History & Map overlays
+const historyList = document.getElementById("history-list");
+const refreshHistoryBtn = document.getElementById("refresh-history-btn");
+const colorBySelect = document.getElementById("color-by-select");
+const mapLegend = document.getElementById("map-legend");
+
+// ================= STATE =================
+let selectionMode = "aoi";
 let allCountries = [];
 let currentAoiGeojson = null;
 let currentAoiLabel = "";
 let activeJobId = null;
+let loadedJob = null;
+let loadedPreviewGeojson = null;
 let pollTimer = null;
 
-// Layers
 let aoiLayer = null;
 let quadkeyLayer = null;
 let footprintsLayer = null;
 
-// Initialize Leaflet map centered on Portugal/Europe
+// ================= MAP INIT =================
 const map = L.map("map", { zoomControl: true }).setView([39.6, -8.1], 6);
 
 const basemaps = {
@@ -89,7 +152,6 @@ document.querySelectorAll(".btn-chip[data-basemap]").forEach((btn) => {
   });
 });
 
-// Configure Leaflet-Geoman
 map.pm.setGlobalOptions({
   pathOptions: {
     color: "#f59e0b",
@@ -102,12 +164,10 @@ map.pm.setGlobalOptions({
 map.on("pm:create", (e) => {
   const createdLayer = e.layer;
   const geojson = createdLayer.toGeoJSON();
-  // Remove Geoman's temporary layer and manage cleanly via setAoiGeometry
   map.removeLayer(createdLayer);
   resetDrawButtons();
   setAoiGeometry(geojson.geometry, `Área desenhada (${e.shape})`);
 });
-
 map.on("pm:drawend", resetDrawButtons);
 
 function resetDrawButtons() {
@@ -115,7 +175,23 @@ function resetDrawButtons() {
   drawPolyBtn.classList.remove("active");
 }
 
-// Helpers
+// ================= NAVIGATION =================
+function switchMainTab(tabName) {
+  navTabs.forEach((t) => t.classList.toggle("active", t.dataset.tab === tabName));
+  viewExtract.classList.toggle("hidden", tabName !== "extract");
+  viewAnalysis.classList.toggle("hidden", tabName !== "analysis");
+  viewHistory.classList.toggle("hidden", tabName !== "history");
+  if (tabName === "history") {
+    loadHistory();
+  }
+}
+
+navTabs.forEach((t) =>
+  t.addEventListener("click", () => switchMainTab(t.dataset.tab))
+);
+openAnalysisBtn.addEventListener("click", () => switchMainTab("analysis"));
+
+// ================= HELPERS =================
 function formatBytes(bytes) {
   if (!bytes || bytes <= 0) return "0 B";
   const units = ["B", "KB", "MB", "GB", "TB"];
@@ -128,19 +204,38 @@ function formatBytes(bytes) {
   return `${val.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
 }
 
+function formatDuration(sec) {
+  if (!sec || sec <= 0) return "<1s";
+  if (sec < 60) return `~${sec}s`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `~${m}m ${s}s`;
+}
+
+function parseOptionalFloat(inputEl) {
+  const v = inputEl.value.trim();
+  if (!v) return null;
+  const n = parseFloat(v);
+  return Number.isFinite(n) ? n : null;
+}
+
 function updateStartButtonState() {
   if (activeJobId) {
     startBtn.disabled = true;
     return;
   }
-  if (selectionMode === "aoi") {
-    startBtn.disabled = !currentAoiGeojson;
-  } else {
-    startBtn.disabled = !countrySelect.value;
-  }
+  startBtn.disabled =
+    selectionMode === "aoi" ? !currentAoiGeojson : !countrySelect.value;
 }
 
-// Mode switching
+fMinConf.addEventListener("input", () => {
+  fMinConfVal.textContent = `${fMinConf.value}%`;
+});
+reMinConf.addEventListener("input", () => {
+  reMinConfVal.textContent = `${reMinConf.value}%`;
+});
+
+// ================= AOI & COUNTRY SELECTION =================
 function setSelectionMode(mode) {
   selectionMode = mode;
   tabAoi.classList.toggle("active", mode === "aoi");
@@ -158,10 +253,8 @@ function setSelectionMode(mode) {
       clearQuadkeysLayer();
       quadkeyPanel.classList.add("hidden");
     }
-  } else {
-    if (countrySelect.value) {
-      refreshQuadkeys({ country: countrySelect.value }, true);
-    }
+  } else if (countrySelect.value) {
+    refreshQuadkeys({ country: countrySelect.value }, true);
   }
   updateStartButtonState();
 }
@@ -169,21 +262,18 @@ function setSelectionMode(mode) {
 tabAoi.addEventListener("click", () => setSelectionMode("aoi"));
 tabCountry.addEventListener("click", () => setSelectionMode("country"));
 
-// AOI Management
-function setAoiGeometry(geometry, label, fitMap = true) {
+function setAoiGeometry(geometry, label, fitMap = true, fetchQk = true) {
   currentAoiGeojson = geometry;
   currentAoiLabel = label;
 
-  if (aoiLayer) {
-    map.removeLayer(aoiLayer);
-  }
+  if (aoiLayer) map.removeLayer(aoiLayer);
 
   aoiLayer = L.geoJSON(geometry, {
     style: {
       color: "#f59e0b",
       weight: 2.5,
       fillColor: "#f59e0b",
-      fillOpacity: 0.14,
+      fillOpacity: 0.12,
     },
   }).addTo(map);
 
@@ -194,7 +284,7 @@ function setAoiGeometry(geometry, label, fitMap = true) {
   aoiSummaryText.textContent = `AOI ativa: ${label}`;
   aoiActiveBox.classList.remove("hidden");
 
-  if (selectionMode === "aoi") {
+  if (fetchQk && selectionMode === "aoi") {
     refreshQuadkeys({ aoi_geojson: currentAoiGeojson });
   }
   updateStartButtonState();
@@ -241,7 +331,7 @@ drawPolyBtn.addEventListener("click", () => {
 
 clearAoiBtn.addEventListener("click", clearAoi);
 
-// Nominatim Place Search
+// Nominatim Search
 async function runGeocodeSearch() {
   const query = placeSearch.value.trim();
   if (query.length < 2) return;
@@ -277,7 +367,7 @@ async function runGeocodeSearch() {
       geocodeResults.appendChild(btn);
     }
   } catch (err) {
-    geocodeResults.innerHTML = `<div class="hint" style="padding:6px;color:#fca5a5;">Erro na pesquisa: ${err.message}</div>`;
+    geocodeResults.innerHTML = `<div class="hint" style="padding:6px;color:#fca5a5;">Erro: ${err.message}</div>`;
   } finally {
     placeSearchBtn.disabled = false;
     placeSearchBtn.textContent = "Buscar";
@@ -292,7 +382,7 @@ placeSearch.addEventListener("keydown", (e) => {
   }
 });
 
-// Upload AOI File
+// Upload AOI
 aoiFileInput.addEventListener("change", async (e) => {
   const file = e.target.files?.[0];
   if (!file) return;
@@ -302,14 +392,9 @@ aoiFileInput.addEventListener("change", async (e) => {
   formData.append("file", file);
 
   try {
-    const res = await fetch("/api/upload-aoi", {
-      method: "POST",
-      body: formData,
-    });
+    const res = await fetch("/api/upload-aoi", { method: "POST", body: formData });
     const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.detail || "Falha ao ler ficheiro.");
-    }
+    if (!res.ok) throw new Error(data.detail || "Falha ao ler ficheiro.");
     aoiFileLabel.textContent = `✓ ${data.filename}`;
     setAoiGeometry(
       data.geometry,
@@ -321,7 +406,7 @@ aoiFileInput.addEventListener("change", async (e) => {
   }
 });
 
-// QuadKey Grid
+// ================= QUADKEYS =================
 function clearQuadkeysLayer() {
   if (quadkeyLayer) {
     map.removeLayer(quadkeyLayer);
@@ -347,8 +432,8 @@ async function refreshQuadkeys(payload, fitToQuadkeys = false) {
       quadkeySummary.innerHTML = `<strong>0 tiles</strong> intersetam esta área.`;
     } else {
       quadkeySummary.innerHTML =
-        `<strong>${s.tile_count} tile(s)</strong> • ` +
-        `<strong>${formatBytes(s.total_size_bytes)}</strong> estimados • ` +
+        `<strong>${s.tile_count} tile(s)</strong> (~${formatBytes(s.total_size_bytes)}) • ` +
+        `<strong>${formatDuration(s.estimated_seconds)}</strong> • ` +
         `<span style="color:#4ade80">${s.cached_count} em cache</span>`;
     }
 
@@ -402,12 +487,10 @@ toggleQuadkeys.addEventListener("change", () => {
   }
 });
 
-// Countries list
+// ================= COUNTRIES & CACHE =================
 function renderCountryOptions(filter = "") {
   const q = filter.trim().toLowerCase();
-  const filtered = allCountries.filter((c) =>
-    c.name.toLowerCase().includes(q)
-  );
+  const filtered = allCountries.filter((c) => c.name.toLowerCase().includes(q));
 
   countrySelect.innerHTML = "";
   for (const c of filtered) {
@@ -429,17 +512,14 @@ function renderCountryOptions(filter = "") {
 function updateCountryInfo() {
   const selected = allCountries.find((c) => c.name === countrySelect.value);
   if (selected) {
-    countryInfo.textContent = `${selected.name}: ${selected.tiles} tiles (${formatBytes(selected.total_size_bytes)} total).`;
+    countryInfo.textContent = `${selected.name}: ${selected.tiles} tiles (${formatBytes(selected.total_size_bytes)}).`;
     if (selectionMode === "country") {
       refreshQuadkeys({ country: selected.name }, true);
     }
   }
 }
 
-countrySearch.addEventListener("input", (e) => {
-  renderCountryOptions(e.target.value);
-});
-
+countrySearch.addEventListener("input", (e) => renderCountryOptions(e.target.value));
 countrySelect.addEventListener("change", updateCountryInfo);
 
 async function loadCountries() {
@@ -454,7 +534,6 @@ async function loadCountries() {
   }
 }
 
-// Cache Management
 async function refreshCacheStats() {
   try {
     const res = await fetch("/api/cache");
@@ -470,7 +549,6 @@ clearCacheBtn.addEventListener("click", async () => {
   try {
     await fetch("/api/cache", { method: "DELETE" });
     await refreshCacheStats();
-    // Refresh QuadKey cache badges if visible
     if (selectionMode === "aoi" && currentAoiGeojson) {
       refreshQuadkeys({ aoi_geojson: currentAoiGeojson });
     } else if (selectionMode === "country" && countrySelect.value) {
@@ -481,20 +559,39 @@ clearCacheBtn.addEventListener("click", async () => {
   }
 });
 
-// Extraction & Cancellation
+// ================= EXTRACTION & CANCELLATION =================
+function readPreFilters() {
+  const confPct = parseInt(fMinConf.value, 10) || 0;
+  return {
+    min_area_m2: parseOptionalFloat(fMinArea),
+    max_area_m2: parseOptionalFloat(fMaxArea),
+    min_confidence: confPct > 0 ? confPct / 100.0 : null,
+    min_height_m: parseOptionalFloat(fMinHeight),
+    max_height_m: parseOptionalFloat(fMaxHeight),
+    include_unknown_height: fIncUnknownH.checked,
+    include_unknown_confidence: fIncUnknownC.checked,
+  };
+}
+
 startBtn.addEventListener("click", async () => {
   const payload = {
     output_format: formatSelect.value,
+    target_crs: crsSelect.value,
+    add_metrics: optAddMetrics.checked,
+    clean_geometries: optCleanGeom.checked,
     use_cache: useCacheCheckbox.checked,
     clip_mode: clipModeSelect.value,
+    filters: readPreFilters(),
   };
 
   if (selectionMode === "aoi") {
     if (!currentAoiGeojson) return;
     payload.aoi_geojson = currentAoiGeojson;
+    payload.label = currentAoiLabel || "Área personalizada (AOI)";
   } else {
     if (!countrySelect.value) return;
     payload.country = countrySelect.value;
+    payload.label = countrySelect.value;
     const maxTilesVal = maxTilesInput.value.trim();
     payload.max_tiles = maxTilesVal ? parseInt(maxTilesVal, 10) : null;
   }
@@ -564,8 +661,8 @@ function pollJob(jobId) {
         cancelBtn.classList.add("hidden");
         updateStartButtonState();
         refreshCacheStats();
+        loadHistory();
 
-        // Update QuadKey cached status colors
         if (selectionMode === "aoi" && currentAoiGeojson) {
           refreshQuadkeys({ aoi_geojson: currentAoiGeojson });
         } else if (selectionMode === "country" && countrySelect.value) {
@@ -575,14 +672,15 @@ function pollJob(jobId) {
         if (job.status === "completed" && job.result) {
           const r = job.result;
           const truncNote = r.preview_truncated
-            ? ` (pré-visualização limitada a ${r.preview_count.toLocaleString()} no mapa)`
+            ? ` (pré-visualização limitada a ${r.preview_count.toLocaleString()})`
             : "";
           resultStats.textContent =
-            `Extraídos ${r.feature_count.toLocaleString()} edifícios de ${r.tile_count} tile(s) ` +
-            `(${r.cached_hits} da cache)${truncNote}.`;
+            `${r.feature_count.toLocaleString()} edifícios • ${r.resolved_crs} • ` +
+            `${r.tile_count} tile(s) (${r.cached_hits} cache)${truncNote}.`;
           downloadBtn.href = `/api/jobs/${jobId}/download`;
           resultActions.classList.remove("hidden");
-          loadPreviewOnMap(jobId);
+
+          await openJobInWorkspace(job, false);
         }
       }
     } catch {
@@ -594,50 +692,354 @@ function pollJob(jobId) {
   }, 800);
 }
 
-async function loadPreviewOnMap(jobId) {
+// ================= ANALYSIS, HISTOGRAMS & RE-EXPORT =================
+function renderHistogram(container, bins, barClass = "") {
+  container.innerHTML = "";
+  const maxVal = Math.max(1, ...bins.map((b) => b.count));
+
+  for (const bin of bins) {
+    const pct = Math.round((bin.count / maxVal) * 100);
+    const col = document.createElement("div");
+    col.className = "hist-col";
+    col.title = `${bin.label}: ${bin.count.toLocaleString()} edifícios`;
+    col.innerHTML =
+      `<div class="hist-bar-wrap"><div class="hist-bar ${barClass}" style="height:${bin.count > 0 ? Math.max(6, pct) : 2}%"></div></div>` +
+      `<span class="hist-lbl">${bin.label}</span>`;
+    container.appendChild(col);
+  }
+}
+
+function populateAnalysisPanel(job) {
+  loadedJob = job;
+  const r = job.result;
+  const s = r?.stats;
+
+  if (!s) {
+    analysisEmpty.classList.remove("hidden");
+    analysisContent.classList.add("hidden");
+    return;
+  }
+
+  analysisEmpty.classList.add("hidden");
+  analysisContent.classList.remove("hidden");
+
+  anTitle.textContent = job.label || job.country || `Job ${job.job_id}`;
+  anSubtitle.textContent = `${job.output_format.toUpperCase()} • ${r.resolved_crs || job.target_crs}`;
+  anUtmBadge.textContent = s.utm_crs || "UTM";
+
+  kpiCount.textContent = s.feature_count.toLocaleString();
+  kpiFiltered.textContent =
+    s.filtered_out_count > 0
+      ? `${s.filtered_out_count.toLocaleString()} filtrados de ${s.raw_feature_count.toLocaleString()}`
+      : `de ${s.raw_feature_count.toLocaleString()} totais`;
+
+  kpiTotalArea.textContent = `${Math.round(s.total_area_m2).toLocaleString()} m²`;
+  kpiTotalKm2.textContent = `${s.total_area_km2.toFixed(3)} km²`;
+
+  kpiMeanArea.textContent = `${s.mean_area_m2.toFixed(1)} m²`;
+  kpiMedianArea.textContent = `Mediana: ${s.median_area_m2.toFixed(1)} m²`;
+
+  if (s.building_coverage_pct !== null && s.building_coverage_pct !== undefined) {
+    kpiCoverage.textContent = `${s.building_coverage_pct.toFixed(2)}%`;
+    kpiAoiArea.textContent = `AOI: ${s.aoi_area_km2.toFixed(3)} km²`;
+  } else {
+    kpiCoverage.textContent = "N/D";
+    kpiAoiArea.textContent = "Sem AOI definida";
+  }
+
+  if (s.mean_height_m !== null && s.mean_height_m !== undefined) {
+    kpiMeanHeight.textContent = `${s.mean_height_m.toFixed(1)} m`;
+    kpiMaxHeight.textContent = `Máx: ${s.max_height_m.toFixed(1)} m (${s.height_available_pct}%)`;
+  } else {
+    kpiMeanHeight.textContent = "N/D";
+    kpiMaxHeight.textContent = "Sem dados de altura";
+  }
+
+  if (s.mean_confidence !== null && s.mean_confidence !== undefined) {
+    kpiMeanConf.textContent = `${(s.mean_confidence * 100).toFixed(1)}%`;
+    kpiConfCov.textContent = `${s.confidence_available_count.toLocaleString()} com score`;
+  } else {
+    kpiMeanConf.textContent = "N/D";
+    kpiConfCov.textContent = "Sem scores";
+  }
+
+  renderHistogram(histArea, s.area_histogram || []);
+  renderHistogram(histHeight, s.height_histogram || [], "height-bar");
+
+  // Populate post-extraction re-export controls with current job settings
+  const f = job.filters || {};
+  reMinArea.value = f.min_area_m2 ?? "";
+  reMaxArea.value = f.max_area_m2 ?? "";
+  const confPct = f.min_confidence ? Math.round(f.min_confidence * 100) : 0;
+  reMinConf.value = confPct;
+  reMinConfVal.textContent = `${confPct}%`;
+  reMinHeight.value = f.min_height_m ?? "";
+  reMaxHeight.value = f.max_height_m ?? "";
+  reIncUnknownH.checked = f.include_unknown_height !== false;
+  reIncUnknownC.checked = f.include_unknown_confidence !== false;
+
+  reFormat.value = job.output_format || "gpkg";
+  reCrs.value = job.target_crs || "EPSG:4326";
+  reAddMetrics.checked = job.add_metrics !== false;
+  anDownloadBtn.href = `/api/jobs/${job.job_id}/download`;
+  reexportMsg.textContent = "";
+}
+
+reexportBtn.addEventListener("click", async () => {
+  if (!loadedJob) return;
+  reexportBtn.disabled = true;
+  reexportBtn.textContent = "A re-exportar...";
+  reexportMsg.textContent = "";
+
+  const confPct = parseInt(reMinConf.value, 10) || 0;
+  const payload = {
+    output_format: reFormat.value,
+    target_crs: reCrs.value,
+    add_metrics: reAddMetrics.checked,
+    filters: {
+      min_area_m2: parseOptionalFloat(reMinArea),
+      max_area_m2: parseOptionalFloat(reMaxArea),
+      min_confidence: confPct > 0 ? confPct / 100.0 : null,
+      min_height_m: parseOptionalFloat(reMinHeight),
+      max_height_m: parseOptionalFloat(reMaxHeight),
+      include_unknown_height: reIncUnknownH.checked,
+      include_unknown_confidence: reIncUnknownC.checked,
+    },
+  };
+
   try {
-    const res = await fetch(`/api/jobs/${jobId}/preview`);
-    const geojson = await res.json();
+    const res = await fetch(`/api/jobs/${loadedJob.job_id}/reexport`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const updatedJob = await res.json();
+    if (!res.ok) throw new Error(updatedJob.detail || "Erro ao re-exportar.");
 
-    if (footprintsLayer) {
-      map.removeLayer(footprintsLayer);
+    populateAnalysisPanel(updatedJob);
+    await loadPreviewOnMap(updatedJob.job_id, false);
+    loadHistory();
+    reexportMsg.textContent = `✓ Atualizado: ${updatedJob.result.feature_count.toLocaleString()} edifícios (${updatedJob.output_format.toUpperCase()} • ${updatedJob.result.resolved_crs}).`;
+  } catch (err) {
+    reexportMsg.textContent = `Erro: ${err.message}`;
+  } finally {
+    reexportBtn.disabled = false;
+    reexportBtn.textContent = "Aplicar & Re-exportar";
+  }
+});
+
+// ================= PERSISTENT HISTORY =================
+async function loadHistory() {
+  try {
+    const res = await fetch("/api/jobs");
+    const data = await res.json();
+    const list = data.jobs || [];
+    historyCountBadge.textContent = list.length;
+
+    historyList.innerHTML = "";
+    if (list.length === 0) {
+      historyList.innerHTML = `<div class="panel empty-state"><span class="hint">Ainda não existem extrações guardadas.</span></div>`;
+      return;
     }
 
-    footprintsLayer = L.geoJSON(geojson, {
-      style: {
-        color: "#38bdf8",
+    for (const item of list) {
+      const card = document.createElement("div");
+      card.className = `history-card${loadedJob && loadedJob.job_id === item.job_id ? " active-card" : ""}`;
+
+      const dt = item.created_at
+        ? new Date(item.created_at).toLocaleString("pt-PT", {
+            dateStyle: "short",
+            timeStyle: "short",
+          })
+        : "";
+      const countTxt = item.result
+        ? `${item.result.feature_count.toLocaleString()} edifícios`
+        : item.message || item.status;
+      const areaTxt = item.result?.stats
+        ? ` • ${Math.round(item.result.stats.total_area_m2).toLocaleString()} m²`
+        : "";
+      const crsTxt = item.resolved_crs || item.target_crs || "";
+
+      card.innerHTML = `
+        <div class="panel-row-between">
+          <span class="history-title">${item.label || item.job_id}</span>
+          <span class="badge ${item.status}">${item.status}</span>
+        </div>
+        <div class="history-meta">
+          ${dt} • ${(item.output_format || "").toUpperCase()} (${crsTxt})<br>
+          ${countTxt}${areaTxt}
+        </div>
+        <div class="history-actions">
+          ${item.status === "completed" ? `<button type="button" class="btn-open">Abrir</button>` : ""}
+          ${item.status === "completed" ? `<a href="/api/jobs/${item.job_id}/download" download>Descarregar</a>` : ""}
+          <button type="button" class="btn-del" title="Apagar">🗑</button>
+        </div>
+      `;
+
+      const openBtn = card.querySelector(".btn-open");
+      if (openBtn) {
+        openBtn.addEventListener("click", async () => {
+          const fullRes = await fetch(`/api/jobs/${item.job_id}`);
+          const fullJob = await fullRes.json();
+          await openJobInWorkspace(fullJob, true);
+        });
+      }
+
+      const delBtn = card.querySelector(".btn-del");
+      delBtn.addEventListener("click", async () => {
+        await fetch(`/api/jobs/${item.job_id}`, { method: "DELETE" });
+        if (loadedJob && loadedJob.job_id === item.job_id) {
+          loadedJob = null;
+          loadedPreviewGeojson = null;
+          if (footprintsLayer) {
+            map.removeLayer(footprintsLayer);
+            footprintsLayer = null;
+          }
+          analysisEmpty.classList.remove("hidden");
+          analysisContent.classList.add("hidden");
+        }
+        loadHistory();
+      });
+
+      historyList.appendChild(card);
+    }
+  } catch (err) {
+    historyList.innerHTML = `<div class="hint">Erro ao carregar histórico: ${err.message}</div>`;
+  }
+}
+
+refreshHistoryBtn.addEventListener("click", loadHistory);
+
+async function openJobInWorkspace(job, switchToAnalysis = true) {
+  if (job.aoi_geojson) {
+    setAoiGeometry(job.aoi_geojson, job.label || "AOI", false, false);
+  }
+  populateAnalysisPanel(job);
+  await loadPreviewOnMap(job.job_id, true);
+  if (switchToAnalysis) {
+    switchMainTab("analysis");
+  }
+}
+
+// ================= DYNAMIC MAP STYLING & LEGEND =================
+function getFeatureColor(props, mode) {
+  if (mode === "height") {
+    const h = props.height;
+    if (typeof h !== "number" || h <= 0) return "#64748b";
+    if (h < 5) return "#38bdf8";
+    if (h < 10) return "#22c55e";
+    if (h < 20) return "#f59e0b";
+    return "#ef4444";
+  }
+  if (mode === "area") {
+    const a = props.area_m2;
+    if (typeof a !== "number") return "#64748b";
+    if (a < 50) return "#38bdf8";
+    if (a < 150) return "#22c55e";
+    if (a < 400) return "#f59e0b";
+    return "#a855f7";
+  }
+  if (mode === "confidence") {
+    const c = props.confidence;
+    if (typeof c !== "number" || c < 0) return "#64748b";
+    if (c < 0.7) return "#ef4444";
+    if (c < 0.85) return "#f59e0b";
+    if (c < 0.95) return "#38bdf8";
+    return "#22c55e";
+  }
+  return "#38bdf8";
+}
+
+function updateLegend(mode) {
+  if (mode === "height") {
+    mapLegend.innerHTML = `
+      <div class="legend-item"><span class="swatch" style="background:#64748b"></span> N/D</div>
+      <div class="legend-item"><span class="swatch" style="background:#38bdf8"></span> &lt;5m</div>
+      <div class="legend-item"><span class="swatch" style="background:#22c55e"></span> 5–10m</div>
+      <div class="legend-item"><span class="swatch" style="background:#f59e0b"></span> 10–20m</div>
+      <div class="legend-item"><span class="swatch" style="background:#ef4444"></span> &gt;20m</div>
+    `;
+  } else if (mode === "area") {
+    mapLegend.innerHTML = `
+      <div class="legend-item"><span class="swatch" style="background:#38bdf8"></span> &lt;50m²</div>
+      <div class="legend-item"><span class="swatch" style="background:#22c55e"></span> 50–150m²</div>
+      <div class="legend-item"><span class="swatch" style="background:#f59e0b"></span> 150–400m²</div>
+      <div class="legend-item"><span class="swatch" style="background:#a855f7"></span> &gt;400m²</div>
+    `;
+  } else if (mode === "confidence") {
+    mapLegend.innerHTML = `
+      <div class="legend-item"><span class="swatch" style="background:#64748b"></span> N/D</div>
+      <div class="legend-item"><span class="swatch" style="background:#ef4444"></span> &lt;70%</div>
+      <div class="legend-item"><span class="swatch" style="background:#f59e0b"></span> 70–85%</div>
+      <div class="legend-item"><span class="swatch" style="background:#38bdf8"></span> 85–95%</div>
+      <div class="legend-item"><span class="swatch" style="background:#22c55e"></span> &gt;95%</div>
+    `;
+  } else {
+    mapLegend.innerHTML = `
+      <div class="legend-item"><span class="swatch swatch-aoi"></span> AOI</div>
+      <div class="legend-item"><span class="swatch swatch-qk"></span> QuadKey</div>
+      <div class="legend-item"><span class="swatch swatch-qk-cached"></span> Cache</div>
+      <div class="legend-item"><span class="swatch swatch-bldg"></span> Edifícios</div>
+    `;
+  }
+}
+
+function renderFootprintsLayer(geojson, fitBounds = true) {
+  if (footprintsLayer) map.removeLayer(footprintsLayer);
+  const mode = colorBySelect.value;
+
+  footprintsLayer = L.geoJSON(geojson, {
+    style: (feature) => {
+      const col = getFeatureColor(feature.properties || {}, mode);
+      return {
+        color: col,
         weight: 1.2,
-        fillColor: "#38bdf8",
-        fillOpacity: 0.4,
-      },
-      onEachFeature: (feature, layer) => {
-        const p = feature.properties || {};
-        const heightStr =
-          typeof p.height === "number" && p.height > 0
-            ? `${p.height.toFixed(1)} m`
-            : "N/D";
-        const confStr =
-          typeof p.confidence === "number" && p.confidence >= 0
-            ? `${(p.confidence * 100).toFixed(1)}%`
-            : "N/D";
-        layer.bindPopup(
+        fillColor: col,
+        fillOpacity: 0.45,
+      };
+    },
+    onEachFeature: (feature, layer) => {
+      const p = feature.properties || {};
+      const areaStr = typeof p.area_m2 === "number" ? `${p.area_m2.toFixed(1)} m²` : "N/D";
+      const perimStr = typeof p.perimeter_m === "number" ? `${p.perimeter_m.toFixed(1)} m` : "N/D";
+      const heightStr = typeof p.height === "number" && p.height > 0 ? `${p.height.toFixed(1)} m` : "N/D";
+      const confStr = typeof p.confidence === "number" && p.confidence >= 0 ? `${(p.confidence * 100).toFixed(1)}%` : "N/D";
+      layer.bindPopup(
+        `<b>Área:</b> ${areaStr}<br>` +
+          `<b>Perímetro:</b> ${perimStr}<br>` +
           `<b>Altura estimada:</b> ${heightStr}<br>` +
-            `<b>Confiança:</b> ${confStr}<br>` +
-            `<b>QuadKey:</b> ${p.quadkey || "N/D"}<br>` +
-            `<b>Região:</b> ${p.location || "N/D"}`
-        );
-      },
-    }).addTo(map);
+          `<b>Confiança:</b> ${confStr}<br>` +
+          `<b>QuadKey:</b> ${p.quadkey || "N/D"}<br>` +
+          `<b>Região:</b> ${p.location || "N/D"}`
+      );
+    },
+  }).addTo(map);
 
-    if (footprintsLayer.getBounds().isValid()) {
-      map.fitBounds(footprintsLayer.getBounds(), { padding: [30, 30] });
-    }
+  if (fitBounds && footprintsLayer.getBounds().isValid()) {
+    map.fitBounds(footprintsLayer.getBounds(), { padding: [30, 30] });
+  }
+}
+
+colorBySelect.addEventListener("change", () => {
+  updateLegend(colorBySelect.value);
+  if (loadedPreviewGeojson) {
+    renderFootprintsLayer(loadedPreviewGeojson, false);
+  }
+});
+
+async function loadPreviewOnMap(jobId, fitBounds = true) {
+  try {
+    const res = await fetch(`/api/jobs/${jobId}/preview?t=${Date.now()}`);
+    if (!res.ok) return;
+    loadedPreviewGeojson = await res.json();
+    renderFootprintsLayer(loadedPreviewGeojson, fitBounds);
   } catch (err) {
     console.error("Failed to load preview:", err);
   }
 }
 
-// Init
+// ================= INIT =================
 loadCountries();
 refreshCacheStats();
+loadHistory();
 updateStartButtonState();

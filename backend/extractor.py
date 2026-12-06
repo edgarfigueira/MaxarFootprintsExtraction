@@ -1,12 +1,17 @@
 """
-Core geospatial extraction pipeline for Microsoft GlobalMLBuildingFootprints.
+Core geospatial extraction & analysis pipeline for Microsoft GlobalMLBuildingFootprints.
 
-Phase 1 capabilities:
-- Spatial Area of Interest (AOI) filtering & exact clipping (clip / intersects / centroid)
-- QuadKey tile geometry calculation & grid inspection
-- Persistent disk tile cache (.csv.gz) with atomic writes
-- Streaming tile downloads with cooperative task cancellation
-- GeoJSON / GeoPackage / Shapefile upload parsing for AOI
+Phase 1 + Phase 2 capabilities:
+- Spatial AOI filtering & exact clipping (clip / intersects / centroid)
+- QuadKey tile geometry calculation, grid inspection & time estimation
+- Parallel tile downloads with persistent disk tile cache (.csv.gz) & cancellation
+- Geometry cleaning (make_valid, polygon extraction, exact deduplication)
+- Local UTM metric enrichment (area_m2, perimeter_m, centroid_lat, centroid_lon)
+- Attribute filters (area, confidence, height) before & after extraction
+- Metric statistics & area/height histograms
+- Multi-CRS export (EPSG:4326, EPSG:3763, EPSG:3857, utm_auto)
+- Modern GIS formats: GeoPackage, GeoJSON, Shapefile (.zip), GeoParquet, KML, CSV (WKT)
+- Master GeoParquet cache per job for instant post-extraction filtering & re-export
 """
 
 from __future__ import annotations
@@ -20,13 +25,15 @@ import re
 import tempfile
 import threading
 import zipfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Callable, Literal
 
 import geopandas as gpd
 import pandas as pd
 import requests
-from shapely.geometry import Polygon, box, mapping, shape
+from shapely import make_valid
+from shapely.geometry import box, mapping, shape
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 from shapely.prepared import prep
@@ -41,8 +48,11 @@ DATASET_LINKS_URL = (
     "https://minedbuildings.z5.web.core.windows.net/global-buildings/dataset-links.csv"
 )
 
-OutputFormat = Literal["geojson", "gpkg", "shp"]
+OutputFormat = Literal["geojson", "gpkg", "shp", "parquet", "kml", "csv"]
 ClipMode = Literal["clip", "intersects", "centroid"]
+TargetCRS = Literal["EPSG:4326", "EPSG:3763", "EPSG:3857", "utm_auto"]
+
+PREVIEW_LIMIT = 5000
 
 _links_cache: pd.DataFrame | None = None
 _links_lock = threading.Lock()
@@ -181,7 +191,7 @@ def parse_aoi_geometry(aoi_geojson: dict[str, Any]) -> BaseGeometry:
         geom = shape(aoi_geojson)
 
     if not geom.is_valid:
-        geom = geom.buffer(0)
+        geom = make_valid(geom)
     if geom.is_empty:
         raise ValueError("AOI geometry is empty.")
     return geom
@@ -194,10 +204,7 @@ def parse_uploaded_aoi(file_bytes: bytes, filename: str) -> dict[str, Any]:
         tmp_path = Path(tmpdir) / f"upload{suffix}"
         tmp_path.write_bytes(file_bytes)
 
-        if suffix == ".zip":
-            read_target = f"zip://{tmp_path}"
-        else:
-            read_target = str(tmp_path)
+        read_target = f"zip://{tmp_path}" if suffix == ".zip" else str(tmp_path)
 
         gdf = gpd.read_file(read_target)
         if gdf.empty:
@@ -219,7 +226,7 @@ def parse_uploaded_aoi(file_bytes: bytes, filename: str) -> dict[str, Any]:
 
         merged = unary_union(poly_gdf.geometry.values)
         if not merged.is_valid:
-            merged = merged.buffer(0)
+            merged = make_valid(merged)
 
         return {
             "geometry": mapping(merged),
@@ -240,7 +247,6 @@ def find_matching_links(
         aoi_geom = parse_aoi_geometry(aoi_geojson)
         minx, miny, maxx, maxy = aoi_geom.bounds
 
-        # Fast bounding-box pre-filter
         candidates = df[
             (df["max_lon"] >= minx)
             & (df["min_lon"] <= maxx)
@@ -270,18 +276,22 @@ def get_quadkeys_geojson(
     country: str | None = None,
     aoi_geojson: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Return a GeoJSON FeatureCollection of matching QuadKey tiles plus summary statistics."""
+    """Return a GeoJSON FeatureCollection of matching QuadKey tiles plus download/time estimates."""
     matched = find_matching_links(country=country, aoi_geojson=aoi_geojson)
 
     features: list[dict[str, Any]] = []
     cached_count = 0
     total_size_bytes = 0
+    remote_size_bytes = 0
 
     for row in matched.itertuples(index=False):
         cached = is_tile_cached(row.QuadKey, row.Url)
+        size_b = int(row.size_bytes)
         if cached:
             cached_count += 1
-        total_size_bytes += int(row.size_bytes)
+        else:
+            remote_size_bytes += size_b
+        total_size_bytes += size_b
 
         poly = box(row.min_lon, row.min_lat, row.max_lon, row.max_lat)
         features.append(
@@ -292,12 +302,17 @@ def get_quadkeys_geojson(
                     "QuadKey": row.QuadKey,
                     "Location": row.Location,
                     "Size": row.Size,
-                    "size_bytes": int(row.size_bytes),
+                    "size_bytes": size_b,
                     "UploadDate": str(getattr(row, "UploadDate", "")),
                     "cached": cached,
                 },
             }
         )
+
+    # Rough heuristic: ~4 MB/s remote download + ~12 MB/s local gzip parse
+    download_sec = remote_size_bytes / (4 * 1024 * 1024)
+    parse_sec = total_size_bytes / (12 * 1024 * 1024)
+    estimated_seconds = max(1, int(round(download_sec + parse_sec))) if features else 0
 
     return {
         "type": "FeatureCollection",
@@ -305,7 +320,9 @@ def get_quadkeys_geojson(
         "summary": {
             "tile_count": len(features),
             "total_size_bytes": total_size_bytes,
+            "remote_size_bytes": remote_size_bytes,
             "cached_count": cached_count,
+            "estimated_seconds": estimated_seconds,
         },
     }
 
@@ -329,7 +346,7 @@ def _download_tile(
     if use_cache and target.exists() and target.stat().st_size > 0:
         return target, True
 
-    tmp_path = target.with_suffix(".tmp")
+    tmp_path = target.with_suffix(f".{threading.get_ident()}.tmp")
     try:
         with requests.get(url, stream=True, timeout=60) as resp:
             resp.raise_for_status()
@@ -346,14 +363,16 @@ def _download_tile(
 
 
 def _extract_polygon_only(geom: BaseGeometry) -> BaseGeometry | None:
-    """Keep only polygonal parts after a clip intersection."""
-    if geom.is_empty:
+    """Keep only polygonal parts after validity fixes or clip intersections."""
+    if geom is None or geom.is_empty:
         return None
     if geom.geom_type in ("Polygon", "MultiPolygon"):
         return geom
     if geom.geom_type == "GeometryCollection":
         polys = [
-            g for g in geom.geoms if g.geom_type in ("Polygon", "MultiPolygon") and not g.is_empty
+            g
+            for g in geom.geoms
+            if g.geom_type in ("Polygon", "MultiPolygon") and not g.is_empty
         ]
         if not polys:
             return None
@@ -411,8 +430,8 @@ def _read_tile_features(
             records.append(
                 {
                     "geometry": geom,
-                    "height": props.get("height", -1.0),
-                    "confidence": props.get("confidence", -1.0),
+                    "height": float(props.get("height", -1.0)),
+                    "confidence": float(props.get("confidence", -1.0)),
                     "quadkey": quadkey,
                     "location": location,
                 }
@@ -421,19 +440,388 @@ def _read_tile_features(
     return records
 
 
+def _estimate_local_utm_crs(
+    gdf: gpd.GeoDataFrame, aoi_geom: BaseGeometry | None = None
+) -> str:
+    """Estimate the best local UTM EPSG code for accurate metric area/perimeter calculation."""
+    try:
+        if not gdf.empty:
+            utm = gdf.estimate_utm_crs()
+            if utm and utm.to_epsg():
+                return f"EPSG:{utm.to_epsg()}"
+        if aoi_geom is not None and not aoi_geom.is_empty:
+            aoi_gdf = gpd.GeoDataFrame(geometry=[aoi_geom], crs="EPSG:4326")
+            utm = aoi_gdf.estimate_utm_crs()
+            if utm and utm.to_epsg():
+                return f"EPSG:{utm.to_epsg()}"
+    except Exception as exc:
+        logger.warning("UTM CRS estimation fallback to EPSG:3857: %s", exc)
+    return "EPSG:3857"
+
+
+def clean_geodataframe(gdf: gpd.GeoDataFrame) -> tuple[gpd.GeoDataFrame, int]:
+    """Repair invalid geometries, keep only polygons, and drop exact WKB duplicates."""
+    if gdf.empty:
+        return gdf, 0
+
+    before = len(gdf)
+    fixed_geoms = []
+    for geom in gdf.geometry:
+        if geom is None or geom.is_empty:
+            fixed_geoms.append(None)
+            continue
+        if not geom.is_valid:
+            geom = make_valid(geom)
+        fixed_geoms.append(_extract_polygon_only(geom))
+
+    cleaned = gdf.copy()
+    cleaned["geometry"] = fixed_geoms
+    cleaned = cleaned[cleaned.geometry.notnull() & ~cleaned.geometry.is_empty].copy()
+
+    # Exact duplicate removal using WKB
+    wkb_series = cleaned.geometry.to_wkb()
+    cleaned = cleaned[~wkb_series.duplicated(keep="first")].reset_index(drop=True)
+    removed = before - len(cleaned)
+    return cleaned, removed
+
+
+def enrich_with_metrics(
+    gdf: gpd.GeoDataFrame, aoi_geom: BaseGeometry | None = None
+) -> tuple[gpd.GeoDataFrame, str, float | None]:
+    """
+    Calculate accurate metric attributes (area_m2, perimeter_m) in local UTM CRS
+    plus WGS84 centroid coordinates (centroid_lat, centroid_lon).
+    """
+    utm_crs = _estimate_local_utm_crs(gdf, aoi_geom)
+
+    aoi_area_m2: float | None = None
+    if aoi_geom is not None and not aoi_geom.is_empty:
+        aoi_proj = gpd.GeoSeries([aoi_geom], crs="EPSG:4326").to_crs(utm_crs)
+        aoi_area_m2 = round(float(aoi_proj.area.iloc[0]), 2)
+
+    if gdf.empty:
+        empty = gdf.copy()
+        empty["area_m2"] = pd.Series(dtype="float64")
+        empty["perimeter_m"] = pd.Series(dtype="float64")
+        empty["centroid_lat"] = pd.Series(dtype="float64")
+        empty["centroid_lon"] = pd.Series(dtype="float64")
+        return empty, utm_crs, aoi_area_m2
+
+    projected = gdf.to_crs(utm_crs)
+    centroids_proj = projected.geometry.centroid
+    centroids_wgs84 = gpd.GeoSeries(centroids_proj, crs=utm_crs).to_crs("EPSG:4326")
+
+    enriched = gdf.copy()
+    enriched["area_m2"] = projected.geometry.area.round(2)
+    enriched["perimeter_m"] = projected.geometry.length.round(2)
+    enriched["centroid_lat"] = centroids_wgs84.y.round(6)
+    enriched["centroid_lon"] = centroids_wgs84.x.round(6)
+
+    return enriched, utm_crs, aoi_area_m2
+
+
+def apply_attribute_filters(
+    gdf: gpd.GeoDataFrame, filters: dict[str, Any] | None
+) -> gpd.GeoDataFrame:
+    """Filter GeoDataFrame by area_m2, confidence, and height."""
+    if gdf.empty or not filters:
+        return gdf
+
+    mask = pd.Series(True, index=gdf.index)
+
+    min_area = filters.get("min_area_m2")
+    max_area = filters.get("max_area_m2")
+    if min_area is not None:
+        mask &= gdf["area_m2"] >= float(min_area)
+    if max_area is not None:
+        mask &= gdf["area_m2"] <= float(max_area)
+
+    min_conf = filters.get("min_confidence")
+    include_unknown_conf = filters.get("include_unknown_confidence", True)
+    if min_conf is not None and float(min_conf) > 0:
+        if include_unknown_conf:
+            mask &= (gdf["confidence"] < 0) | (gdf["confidence"] >= float(min_conf))
+        else:
+            mask &= gdf["confidence"] >= float(min_conf)
+    elif not include_unknown_conf:
+        mask &= gdf["confidence"] >= 0
+
+    min_h = filters.get("min_height_m")
+    max_h = filters.get("max_height_m")
+    include_unknown_h = filters.get("include_unknown_height", True)
+    if min_h is not None or max_h is not None:
+        h_mask = pd.Series(True, index=gdf.index)
+        if min_h is not None:
+            h_mask &= gdf["height"] >= float(min_h)
+        if max_h is not None:
+            h_mask &= gdf["height"] <= float(max_h)
+        if include_unknown_h:
+            mask &= (gdf["height"] < 0) | h_mask
+        else:
+            mask &= (gdf["height"] >= 0) & h_mask
+    elif not include_unknown_h:
+        mask &= gdf["height"] >= 0
+
+    return gdf[mask].reset_index(drop=True)
+
+
+def _build_histogram(
+    values: pd.Series, bins: list[tuple[str, float, float | None]]
+) -> list[dict[str, Any]]:
+    result = []
+    for label, low, high in bins:
+        if high is None:
+            cnt = int((values >= low).sum())
+        else:
+            cnt = int(((values >= low) & (values < high)).sum())
+        result.append({"label": label, "count": cnt})
+    return result
+
+
+def compute_metric_stats(
+    gdf: gpd.GeoDataFrame,
+    raw_count: int,
+    utm_crs: str,
+    aoi_area_m2: float | None = None,
+) -> dict[str, Any]:
+    """Compute metric summary statistics and area/height histograms."""
+    count = int(len(gdf))
+
+    area_bins = [
+        ("<25", 0.0, 25.0),
+        ("25-75", 25.0, 75.0),
+        ("75-150", 75.0, 150.0),
+        ("150-300", 150.0, 300.0),
+        ("300-1k", 300.0, 1000.0),
+        (">1k", 1000.0, None),
+    ]
+    height_bins = [
+        ("<4m", 0.0, 4.0),
+        ("4-8m", 4.0, 8.0),
+        ("8-15m", 8.0, 15.0),
+        ("15-30m", 15.0, 30.0),
+        (">30m", 30.0, None),
+    ]
+
+    if count == 0:
+        return {
+            "feature_count": 0,
+            "raw_feature_count": raw_count,
+            "filtered_out_count": max(0, raw_count),
+            "utm_crs": utm_crs,
+            "total_area_m2": 0.0,
+            "total_area_km2": 0.0,
+            "mean_area_m2": 0.0,
+            "median_area_m2": 0.0,
+            "max_area_m2": 0.0,
+            "aoi_area_m2": aoi_area_m2,
+            "aoi_area_km2": round(aoi_area_m2 / 1e6, 4) if aoi_area_m2 else None,
+            "building_coverage_pct": 0.0 if aoi_area_m2 else None,
+            "height_available_count": 0,
+            "height_available_pct": 0.0,
+            "mean_height_m": None,
+            "max_height_m": None,
+            "confidence_available_count": 0,
+            "mean_confidence": None,
+            "area_histogram": [{"label": b[0], "count": 0} for b in area_bins],
+            "height_histogram": [{"label": b[0], "count": 0} for b in height_bins],
+        }
+
+    areas = gdf["area_m2"]
+    total_area_m2 = round(float(areas.sum()), 2)
+    valid_heights = gdf.loc[gdf["height"] > 0, "height"]
+    valid_confs = gdf.loc[gdf["confidence"] >= 0, "confidence"]
+
+    coverage_pct = None
+    if aoi_area_m2 and aoi_area_m2 > 0:
+        coverage_pct = round(min(100.0, (total_area_m2 / aoi_area_m2) * 100.0), 2)
+
+    return {
+        "feature_count": count,
+        "raw_feature_count": raw_count,
+        "filtered_out_count": max(0, raw_count - count),
+        "utm_crs": utm_crs,
+        "total_area_m2": total_area_m2,
+        "total_area_km2": round(total_area_m2 / 1e6, 4),
+        "mean_area_m2": round(float(areas.mean()), 2),
+        "median_area_m2": round(float(areas.median()), 2),
+        "max_area_m2": round(float(areas.max()), 2),
+        "aoi_area_m2": aoi_area_m2,
+        "aoi_area_km2": round(aoi_area_m2 / 1e6, 4) if aoi_area_m2 else None,
+        "building_coverage_pct": coverage_pct,
+        "height_available_count": int(len(valid_heights)),
+        "height_available_pct": round((len(valid_heights) / count) * 100.0, 1),
+        "mean_height_m": round(float(valid_heights.mean()), 2)
+        if len(valid_heights) > 0
+        else None,
+        "max_height_m": round(float(valid_heights.max()), 2)
+        if len(valid_heights) > 0
+        else None,
+        "confidence_available_count": int(len(valid_confs)),
+        "mean_confidence": round(float(valid_confs.mean()), 4)
+        if len(valid_confs) > 0
+        else None,
+        "area_histogram": _build_histogram(areas, area_bins),
+        "height_histogram": _build_histogram(valid_heights, height_bins),
+    }
+
+
+def export_geodataframe(
+    gdf_wgs84: gpd.GeoDataFrame,
+    output_dir: Path,
+    safe_name: str,
+    output_format: OutputFormat,
+    target_crs: TargetCRS,
+    utm_crs: str,
+    add_metrics: bool = True,
+) -> tuple[Path, str]:
+    """Reproject and export a WGS84 GeoDataFrame into the chosen GIS format and CRS."""
+    export_dir = output_dir / "exports"
+    export_dir.mkdir(parents=True, exist_ok=True)
+
+    resolved_crs = utm_crs if target_crs == "utm_auto" else target_crs
+    if output_format == "kml":
+        # KML specification strictly requires WGS84 (EPSG:4326)
+        resolved_crs = "EPSG:4326"
+
+    export_gdf = gdf_wgs84.copy()
+    if not add_metrics:
+        drop_cols = [
+            c
+            for c in ("area_m2", "perimeter_m", "centroid_lat", "centroid_lon")
+            if c in export_gdf.columns
+        ]
+        export_gdf = export_gdf.drop(columns=drop_cols)
+
+    if resolved_crs != "EPSG:4326" and not export_gdf.empty:
+        export_gdf = export_gdf.to_crs(resolved_crs)
+    elif resolved_crs != "EPSG:4326":
+        export_gdf = export_gdf.set_crs(resolved_crs, allow_override=True)
+
+    crs_tag = resolved_crs.replace(":", "").lower()
+
+    if output_format == "gpkg":
+        final_path = export_dir / f"{safe_name}_{crs_tag}.gpkg"
+        export_gdf.to_file(final_path, driver="GPKG")
+    elif output_format == "geojson":
+        final_path = export_dir / f"{safe_name}_{crs_tag}.geojson"
+        export_gdf.to_file(final_path, driver="GeoJSON")
+    elif output_format == "parquet":
+        final_path = export_dir / f"{safe_name}_{crs_tag}.parquet"
+        export_gdf.to_parquet(final_path, index=False)
+    elif output_format == "kml":
+        final_path = export_dir / f"{safe_name}_epsg4326.kml"
+        export_gdf.to_file(final_path, driver="KML")
+    elif output_format == "csv":
+        final_path = export_dir / f"{safe_name}_{crs_tag}.csv"
+        csv_df = pd.DataFrame(export_gdf.drop(columns=["geometry"]))
+        csv_df["geometry_wkt"] = export_gdf.geometry.to_wkt()
+        csv_df.to_csv(final_path, index=False, encoding="utf-8")
+    elif output_format == "shp":
+        shp_dir = export_dir / f"shp_{crs_tag}"
+        shp_dir.mkdir(parents=True, exist_ok=True)
+        # Keep Shapefile DBF column names <= 10 chars cleanly
+        shp_gdf = export_gdf.rename(
+            columns={
+                "perimeter_m": "perim_m",
+                "centroid_lat": "cent_lat",
+                "centroid_lon": "cent_lon",
+                "confidence": "conf",
+            }
+        )
+        shp_path = shp_dir / f"{safe_name}_{crs_tag}.shp"
+        shp_gdf.to_file(shp_path, driver="ESRI Shapefile")
+
+        final_path = export_dir / f"{safe_name}_{crs_tag}_shp.zip"
+        with zipfile.ZipFile(final_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            for file in shp_dir.iterdir():
+                if file.is_file():
+                    zf.write(file, arcname=file.name)
+    else:
+        raise ValueError(f"Unsupported output format: {output_format}")
+
+    return final_path, resolved_crs
+
+
+def write_preview_geojson(gdf_wgs84: gpd.GeoDataFrame, output_dir: Path) -> tuple[Path, int, bool]:
+    """Write lightweight WGS84 preview GeoJSON for responsive web map visualization."""
+    merged_dir = output_dir / "merged"
+    merged_dir.mkdir(parents=True, exist_ok=True)
+    preview_path = merged_dir / "preview.geojson"
+    preview_gdf = gdf_wgs84.head(PREVIEW_LIMIT)
+    preview_gdf.to_file(preview_path, driver="GeoJSON")
+    return preview_path, int(len(preview_gdf)), len(gdf_wgs84) > PREVIEW_LIMIT
+
+
+def reexport_from_master(
+    output_dir: Path,
+    safe_name: str,
+    output_format: OutputFormat,
+    target_crs: TargetCRS,
+    filters: dict[str, Any] | None,
+    add_metrics: bool,
+    utm_crs: str,
+    aoi_area_m2: float | None,
+) -> dict[str, Any]:
+    """Re-apply filters, recompute stats/preview, and export a new file directly from master.parquet."""
+    master_path = output_dir / "merged" / "master.parquet"
+    if not master_path.exists():
+        raise FileNotFoundError("Master dataset not found for this job.")
+
+    master_gdf = gpd.read_parquet(master_path)
+    raw_count = int(len(master_gdf))
+    filtered_gdf = apply_attribute_filters(master_gdf, filters)
+
+    stats = compute_metric_stats(
+        filtered_gdf, raw_count=raw_count, utm_crs=utm_crs, aoi_area_m2=aoi_area_m2
+    )
+    preview_path, preview_count, preview_truncated = write_preview_geojson(
+        filtered_gdf, output_dir
+    )
+    final_path, resolved_crs = export_geodataframe(
+        gdf_wgs84=filtered_gdf,
+        output_dir=output_dir,
+        safe_name=safe_name,
+        output_format=output_format,
+        target_crs=target_crs,
+        utm_crs=utm_crs,
+        add_metrics=add_metrics,
+    )
+
+    return {
+        "output_file": str(final_path),
+        "master_file": str(master_path),
+        "preview_file": str(preview_path),
+        "feature_count": int(len(filtered_gdf)),
+        "raw_feature_count": raw_count,
+        "preview_count": preview_count,
+        "preview_truncated": preview_truncated,
+        "resolved_crs": resolved_crs,
+        "utm_crs": utm_crs,
+        "aoi_area_m2": aoi_area_m2,
+        "stats": stats,
+    }
+
+
 def run_extraction_pipeline(
     output_dir: Path,
     output_format: OutputFormat = "gpkg",
     country: str | None = None,
     aoi_geojson: dict[str, Any] | None = None,
     clip_mode: ClipMode = "clip",
+    target_crs: TargetCRS = "EPSG:4326",
+    add_metrics: bool = True,
+    clean_geometries: bool = True,
+    filters: dict[str, Any] | None = None,
     max_tiles: int | None = None,
     use_cache: bool = True,
     progress_callback: Callable[[int, str, str], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
     """
-    Download (with cache), filter/clip to AOI, merge, and export building footprints.
+    Full GIS pipeline: parallel tile download (with cache) -> AOI filter/clip ->
+    geometry cleaning -> local UTM metric enrichment -> attribute filtering ->
+    stats & histograms -> master GeoParquet save -> multi-CRS/format export.
     """
 
     def notify(percent: int, step: str, message: str) -> None:
@@ -462,107 +850,148 @@ def run_extraction_pipeline(
     if max_tiles is not None and max_tiles > 0:
         matched_links = matched_links.head(max_tiles)
 
-    total_tiles = len(matched_links)
-    notify(10, "downloading", f"Matched {total_tiles} tile(s). Starting processing...")
+    rows = list(matched_links.itertuples(index=False))
+    total_tiles = len(rows)
+    notify(10, "downloading", f"Matched {total_tiles} tile(s). Downloading in parallel...")
 
-    all_records: list[dict[str, Any]] = []
+    # Step 1: Parallel tile downloads (up to 4 concurrent streams)
+    downloaded_tiles: dict[int, tuple[Path, bool]] = {}
     cached_hits = 0
 
-    for idx, row in enumerate(matched_links.itertuples(index=False), start=1):
+    with ThreadPoolExecutor(max_workers=min(4, total_tiles)) as dl_pool:
+        future_map = {
+            dl_pool.submit(
+                _download_tile, row.QuadKey, row.Url, use_cache, cancel_event
+            ): idx
+            for idx, row in enumerate(rows)
+        }
+        completed_dl = 0
+        for fut in as_completed(future_map):
+            _check_cancelled(cancel_event)
+            idx = future_map[fut]
+            tile_path, from_cache = fut.result()
+            downloaded_tiles[idx] = (tile_path, from_cache)
+            if from_cache:
+                cached_hits += 1
+            completed_dl += 1
+            pct = 10 + int((completed_dl / total_tiles) * 30)
+            tag = "cache" if from_cache else "downloaded"
+            notify(
+                pct,
+                "downloading",
+                f"Tile {completed_dl}/{total_tiles} ({rows[idx].QuadKey}) ready [{tag}]",
+            )
+
+    # Step 2: Parse & spatially filter/clip each tile
+    all_records: list[dict[str, Any]] = []
+    for idx, row in enumerate(rows):
         _check_cancelled(cancel_event)
-        quadkey = row.QuadKey
-        location = row.Location
-        url = row.Url
-
-        tile_file, from_cache = _download_tile(
-            quadkey=quadkey,
-            url=url,
-            use_cache=use_cache,
-            cancel_event=cancel_event,
-        )
-        if from_cache:
-            cached_hits += 1
-
+        tile_file, _ = downloaded_tiles[idx]
         tile_records = _read_tile_features(
             tile_file=tile_file,
-            quadkey=quadkey,
-            location=location,
+            quadkey=row.QuadKey,
+            location=row.Location,
             aoi_geom=aoi_geom,
             prepared_aoi=prepared_aoi,
             clip_mode=clip_mode,
             cancel_event=cancel_event,
         )
         all_records.extend(tile_records)
-
-        source_tag = "cache" if from_cache else "downloaded"
-        pct = 10 + int((idx / total_tiles) * 65)
+        pct = 40 + int(((idx + 1) / total_tiles) * 28)
         notify(
             pct,
             "processing",
-            f"Tile {idx}/{total_tiles} ({quadkey}, {source_tag}): {len(tile_records):,} buildings kept",
+            f"Parsed tile {idx + 1}/{total_tiles} ({row.QuadKey}): {len(tile_records):,} buildings",
         )
 
     _check_cancelled(cancel_event)
-    notify(78, "merging", f"Building GeoDataFrame with {len(all_records):,} footprints...")
+    notify(70, "merging", f"Building GeoDataFrame ({len(all_records):,} footprints)...")
 
     if all_records:
-        merged_gdf = gpd.GeoDataFrame(all_records, geometry="geometry", crs="EPSG:4326")
+        master_gdf = gpd.GeoDataFrame(all_records, geometry="geometry", crs="EPSG:4326")
     else:
-        merged_gdf = gpd.GeoDataFrame(
+        master_gdf = gpd.GeoDataFrame(
             {"height": [], "confidence": [], "quadkey": [], "location": []},
             geometry=gpd.GeoSeries([], crs="EPSG:4326"),
             crs="EPSG:4326",
         )
 
-    feature_count = len(merged_gdf)
+    removed_invalid = 0
+    if clean_geometries and not master_gdf.empty:
+        notify(74, "cleaning", "Running geometry cleanup (make_valid & deduplication)...")
+        master_gdf, removed_invalid = clean_geodataframe(master_gdf)
+        if removed_invalid:
+            notify(
+                76,
+                "cleaning",
+                f"Removed {removed_invalid:,} duplicate/invalid geometries.",
+            )
 
-    # Lightweight preview GeoJSON (up to 5,000 features) for responsive Leaflet rendering
-    preview_limit = 5000
-    preview_path = merged_dir / "preview.geojson"
-    preview_gdf = merged_gdf.head(preview_limit)
-    preview_gdf.to_file(preview_path, driver="GeoJSON")
+    _check_cancelled(cancel_event)
+    notify(79, "metrics", "Computing metric area, perimeter & centroids in local UTM...")
+    master_gdf, utm_crs, aoi_area_m2 = enrich_with_metrics(master_gdf, aoi_geom)
+
+    # Save unfiltered enriched master GeoParquet for instant post-extraction re-filtering/re-export
+    master_path = merged_dir / "master.parquet"
+    master_gdf.to_parquet(master_path, index=False)
+
+    raw_count = int(len(master_gdf))
+    filtered_gdf = apply_attribute_filters(master_gdf, filters)
+    feature_count = int(len(filtered_gdf))
+
+    if raw_count != feature_count:
+        notify(
+            84,
+            "filtering",
+            f"Attribute filters kept {feature_count:,}/{raw_count:,} footprints.",
+        )
+
+    stats = compute_metric_stats(
+        filtered_gdf, raw_count=raw_count, utm_crs=utm_crs, aoi_area_m2=aoi_area_m2
+    )
+    preview_path, preview_count, preview_truncated = write_preview_geojson(
+        filtered_gdf, output_dir
+    )
 
     safe_name = (
         re.sub(r"[^a-z0-9_]+", "_", (country or "aoi").lower()).strip("_") or "aoi"
     )
     notify(
-        88,
+        90,
         "exporting",
-        f"Exporting {feature_count:,} footprints as {output_format.upper()}...",
+        f"Exporting {feature_count:,} footprints as {output_format.upper()} ({target_crs})...",
     )
     _check_cancelled(cancel_event)
 
-    if output_format == "geojson":
-        final_path = merged_dir / f"{safe_name}_footprints.geojson"
-        merged_gdf.to_file(final_path, driver="GeoJSON")
-    elif output_format == "gpkg":
-        final_path = merged_dir / f"{safe_name}_footprints.gpkg"
-        merged_gdf.to_file(final_path, driver="GPKG")
-    elif output_format == "shp":
-        shp_dir = merged_dir / "shapefile"
-        shp_dir.mkdir(parents=True, exist_ok=True)
-        shp_path = shp_dir / f"{safe_name}_footprints.shp"
-        merged_gdf.to_file(shp_path, driver="ESRI Shapefile")
-
-        final_path = merged_dir / f"{safe_name}_footprints_shp.zip"
-        with zipfile.ZipFile(final_path, "w", zipfile.ZIP_DEFLATED) as zf:
-            for file in shp_dir.iterdir():
-                zf.write(file, arcname=file.name)
-    else:
-        raise ValueError(f"Unsupported output format: {output_format}")
+    final_path, resolved_crs = export_geodataframe(
+        gdf_wgs84=filtered_gdf,
+        output_dir=output_dir,
+        safe_name=safe_name,
+        output_format=output_format,
+        target_crs=target_crs,
+        utm_crs=utm_crs,
+        add_metrics=add_metrics,
+    )
 
     notify(
         100,
         "completed",
-        f"Done! Exported {feature_count:,} footprints from {total_tiles} tile(s) ({cached_hits} from cache).",
+        f"Done! {feature_count:,} footprints exported as {output_format.upper()} ({resolved_crs}).",
     )
 
     return {
         "output_file": str(final_path),
+        "master_file": str(master_path),
         "preview_file": str(preview_path),
         "feature_count": feature_count,
-        "preview_count": len(preview_gdf),
-        "preview_truncated": feature_count > preview_limit,
+        "raw_feature_count": raw_count,
+        "removed_invalid_count": removed_invalid,
+        "preview_count": preview_count,
+        "preview_truncated": preview_truncated,
         "tile_count": total_tiles,
         "cached_hits": cached_hits,
+        "resolved_crs": resolved_crs,
+        "utm_crs": utm_crs,
+        "aoi_area_m2": aoi_area_m2,
+        "stats": stats,
     }
