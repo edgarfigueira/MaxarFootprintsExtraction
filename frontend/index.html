@@ -24,10 +24,20 @@
           </div>
         </div>
         <div class="brand-actions">
-          <button id="open-guide-btn" class="btn-header" type="button" title="Abrir Guia de Referência das Opções">
+          <select id="languageSelect" class="lang-select" aria-label="Selecionar idioma">
+            <option value="pt">PT</option>
+            <option value="es">ES</option>
+            <option value="en">EN</option>
+            <option value="de">DE</option>
+            <option value="fr">FR</option>
+            <option value="it">IT</option>
+            <option value="no">NO</option>
+            <option value="zh">中文</option>
+          </select>
+          <button id="open-guide-btn" class="btn-header" type="button" data-i18n="btn_guide" title="Abrir Guia de Referência das Opções">
             📖 Guia
           </button>
-          <button id="open-tutorial-btn" class="btn-header btn-header-accent" type="button" title="Iniciar Tutorial Interativo">
+          <button id="open-tutorial-btn" class="btn-header btn-header-accent" type="button" data-i18n="btn_tutorial" title="Iniciar Tutorial Interativo">
             ? Tutorial
           </button>
         </div>
@@ -35,14 +45,14 @@
 
       <!-- Main Sidebar Navigation -->
       <nav id="sidebar-nav" class="nav-tabs" role="tablist">
-        <button id="nav-extract" class="nav-tab active" data-tab="extract">
+        <button id="nav-extract" class="nav-tab active" data-tab="extract" data-i18n="nav_extract">
           Extrair
         </button>
-        <button id="nav-analysis" class="nav-tab" data-tab="analysis">
+        <button id="nav-analysis" class="nav-tab" data-tab="analysis" data-i18n="nav_analysis">
           Análise
         </button>
         <button id="nav-history" class="nav-tab" data-tab="history">
-          Histórico <span id="history-count" class="pill-count">0</span>
+          <span data-i18n="nav_history">Histórico</span> <span id="history-count" class="pill-count">0</span>
         </button>
       </nav>
 
@@ -864,6 +874,7 @@
     src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"
     crossorigin=""
   ></script>
+  <script src="/i18n.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>
