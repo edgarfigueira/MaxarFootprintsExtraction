@@ -140,6 +140,7 @@ const swipeDivider = document.getElementById("swipe-divider");
 const swipeTagLeft = document.getElementById("swipe-tag-left");
 const swipeTagRight = document.getElementById("swipe-tag-right");
 const btnToggle3D = document.getElementById("btn-toggle-3d");
+const btnToggleTerrain = document.getElementById("btn-toggle-terrain");
 const btnToggleSwipe = document.getElementById("btn-toggle-swipe");
 const swipeModeSelect = document.getElementById("swipe-mode-select");
 const btnMeasureDist = document.getElementById("btn-measure-dist");
@@ -222,6 +223,7 @@ let lastLegendMode = "uniform";
 
 let mapReady = false;
 let is3D = false;
+let isTerrain = false;
 let isSwipeActive = false;
 let compareMap = null;
 let compareMapReady = false;
@@ -253,6 +255,16 @@ function buildBaseStyle(includeOsmBasemap = true) {
       maxzoom: 19,
       attribution: "Tiles &copy; Esri — World Imagery",
     },
+    "terrain-dem": {
+      type: "raster-dem",
+      tiles: [
+        "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png",
+      ],
+      encoding: "terrarium",
+      tileSize: 256,
+      maxzoom: 15,
+      attribution: "Terrain &copy; AWS Open Data / Mapzen",
+    },
   };
   const layers = [
     {
@@ -277,6 +289,17 @@ function buildBaseStyle(includeOsmBasemap = true) {
       layout: { visibility: "none" },
     });
   }
+  layers.push({
+    id: "terrain-hillshade",
+    type: "hillshade",
+    source: "terrain-dem",
+    layout: { visibility: "none" },
+    paint: {
+      "hillshade-exaggeration": 0.35,
+      "hillshade-shadow-color": "#020617",
+      "hillshade-highlight-color": "#f8fafc",
+    },
+  });
   return { version: 8, sources, layers };
 }
 
@@ -696,7 +719,37 @@ document.querySelectorAll(".btn-chip[data-basemap]").forEach((btn) => {
   });
 });
 
-// ================= 3D EXTRUSION TOGGLE =================
+// ================= 3D EXTRUSION & 3D TERRAIN TOGGLES =================
+function applyTerrainToMap(targetMap, ready, enable) {
+  if (!ready || !targetMap) return;
+  if (enable) {
+    targetMap.setTerrain({ source: "terrain-dem", exaggeration: 1.35 });
+    safeSetLayout("terrain-hillshade", "visibility", "visible", targetMap, ready);
+  } else {
+    targetMap.setTerrain(null);
+    safeSetLayout("terrain-hillshade", "visibility", "none", targetMap, ready);
+  }
+}
+
+function setTerrainMode(enable, adjustCamera = true) {
+  isTerrain = enable;
+  if (btnToggleTerrain) btnToggleTerrain.classList.toggle("active", isTerrain);
+  applyTerrainToMap(map, mapReady, isTerrain);
+  applyTerrainToMap(compareMap, compareMapReady, isTerrain);
+
+  if (adjustCamera && mapReady) {
+    if (isTerrain && map.getPitch() < 25) {
+      map.easeTo({ pitch: 52, bearing: -15, duration: 700 });
+    } else if (!isTerrain && !is3D) {
+      map.easeTo({ pitch: 0, bearing: 0, duration: 500 });
+    }
+  }
+}
+
+if (btnToggleTerrain) {
+  btnToggleTerrain.addEventListener("click", () => setTerrainMode(!isTerrain, true));
+}
+
 function set3DMode(enable) {
   is3D = enable;
   btnToggle3D.classList.toggle("active", is3D);
@@ -710,7 +763,7 @@ function set3DMode(enable) {
 
   if (is3D) {
     map.easeTo({ pitch: 54, bearing: -18, duration: 700 });
-  } else {
+  } else if (!isTerrain) {
     map.easeTo({ pitch: 0, bearing: 0, duration: 500 });
   }
 }
@@ -848,6 +901,7 @@ function setSwipeActive(enable, forceMode = null) {
           },
         });
         compareMapReady = true;
+        applyTerrainToMap(compareMap, compareMapReady, isTerrain);
         applySwipeVisualState();
       });
     } else {
