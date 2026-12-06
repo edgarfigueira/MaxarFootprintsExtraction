@@ -3,16 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Maxar Footprints Extraction — GIS Studio</title>
+  <title>Maxar Footprints Extraction — 3D GIS Studio</title>
   <link rel="icon" href="/favicon.ico" type="image/svg+xml" />
   <link
     rel="stylesheet"
-    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
-    crossorigin=""
-  />
-  <link
-    rel="stylesheet"
-    href="https://unpkg.com/@geoman-io/leaflet-geoman-free@2.17.0/dist/leaflet-geoman.css"
+    href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css"
     crossorigin=""
   />
   <link rel="stylesheet" href="/styles.css" />
@@ -24,7 +19,7 @@
         <div class="brand-icon">◈</div>
         <div>
           <h1>Maxar Footprints</h1>
-          <p>GIS Extraction &amp; Analysis Studio • v2.2</p>
+          <p>3D WebGL GIS Studio • v3.0</p>
         </div>
       </header>
 
@@ -270,11 +265,11 @@
         <div id="analysis-empty" class="panel empty-state">
           <p>Nenhuma extração selecionada.</p>
           <span class="hint">
-            Executa uma extração ou abre uma entrada no separador <b>Histórico</b> para ver estatísticas métricas, histogramas e filtros pós-extração.
+            Executa uma extração ou abre uma entrada no separador <b>Histórico</b> para ver estatísticas métricas, 3D, histogramas, filtros e comparação com OpenStreetMap.
           </span>
         </div>
 
-        <div id="analysis-content" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
+        <div id="analysis-content" class="hidden analysis-stack">
           <section class="panel">
             <div class="panel-row-between">
               <div>
@@ -315,6 +310,43 @@
                 <strong id="kpi-mean-conf">—</strong>
                 <span id="kpi-conf-cov" class="kpi-sub"></span>
               </div>
+            </div>
+          </section>
+
+          <!-- OpenStreetMap Gap Analysis -->
+          <section class="panel">
+            <div class="panel-row-between">
+              <label>Comparação com OpenStreetMap</label>
+              <span class="badge">Gap Analysis</span>
+            </div>
+            <p class="hint">
+              Deteta edifícios presentes no dataset Maxar/Microsoft que ainda não estão mapeados no OpenStreetMap (via Overpass API).
+            </p>
+            <button id="osm-compare-btn" class="btn-secondary mt" type="button">
+              Comparar com OSM (Overpass)
+            </button>
+            <div id="osm-status-msg" class="hint"></div>
+
+            <div id="osm-results-box" class="hidden osm-results">
+              <div class="kpi-grid">
+                <div class="kpi-card kpi-danger">
+                  <span class="kpi-label">Em falta no OSM</span>
+                  <strong id="osm-missing-count">—</strong>
+                  <span class="kpi-sub">destacados a vermelho</span>
+                </div>
+                <div class="kpi-card kpi-success">
+                  <span class="kpi-label">Já mapeados</span>
+                  <strong id="osm-mapped-count">—</strong>
+                  <span id="osm-cov-pct" class="kpi-sub"></span>
+                </div>
+              </div>
+              <label class="checkbox-inline mt">
+                <input id="toggle-osm-layer" type="checkbox" checked />
+                <span>Mostrar contornos OSM existentes (<span id="osm-raw-count">0</span>)</span>
+              </label>
+              <a id="osm-missing-download" class="btn-download mt" href="#" download>
+                Descarregar só em falta (.geojson)
+              </a>
             </div>
           </section>
 
@@ -425,10 +457,42 @@
       </div>
     </aside>
 
-    <main class="map-container">
+    <!-- ================= MAP WORKSPACE ================= -->
+    <main class="map-container" id="map-container">
       <div id="map"></div>
+      <div id="map-compare" class="map-compare hidden"></div>
 
+      <!-- Swipe Curtain Divider -->
+      <div id="swipe-divider" class="swipe-divider hidden">
+        <div class="swipe-handle" title="Arrasta para comparar satélite vs footprints">⇄</div>
+        <span class="swipe-tag swipe-tag-left">Satélite Puro</span>
+        <span class="swipe-tag swipe-tag-right">Footprints</span>
+      </div>
+
+      <!-- Floating Drawing / Measuring Status Banner -->
+      <div id="mode-banner" class="mode-banner hidden">
+        <span id="mode-banner-text"></span>
+        <button id="mode-banner-finish" class="btn-banner hidden" type="button">Concluir</button>
+        <button id="mode-banner-cancel" class="btn-banner btn-banner-muted" type="button">Cancelar</button>
+      </div>
+
+      <!-- Top-Right Map Toolbar -->
       <div class="map-overlay-top">
+        <div class="toolbar-group">
+          <button id="btn-toggle-3d" class="btn-chip" type="button" title="Alternar extrusão 3D por altura">
+            3D
+          </button>
+          <button id="btn-toggle-swipe" class="btn-chip" type="button" title="Cortina comparativa Satélite vs Footprints">
+            Cortina
+          </button>
+          <button id="btn-measure-dist" class="btn-chip" type="button" title="Medir distância no mapa">
+            📏 Dist.
+          </button>
+          <button id="btn-measure-area" class="btn-chip" type="button" title="Medir área no mapa">
+            📐 Área
+          </button>
+        </div>
+
         <div class="style-selector">
           <label for="color-by-select">Cor:</label>
           <select id="color-by-select">
@@ -436,16 +500,17 @@
             <option value="height">Altura (m)</option>
             <option value="area">Área (m²)</option>
             <option value="confidence">Confiança (%)</option>
+            <option value="osm_gap">OSM Gap</option>
           </select>
         </div>
 
         <div class="basemap-group">
-          <button class="btn-chip active" data-basemap="dark">Escuro</button>
-          <button class="btn-chip" data-basemap="satellite">Satélite</button>
+          <button class="btn-chip active" data-basemap="satellite">Satélite</button>
           <button class="btn-chip" data-basemap="osm">OSM</button>
         </div>
       </div>
 
+      <!-- Dynamic Legend -->
       <div id="map-legend" class="map-legend">
         <div class="legend-item"><span class="swatch swatch-aoi"></span> AOI</div>
         <div class="legend-item"><span class="swatch swatch-qk"></span> QuadKey</div>
@@ -456,11 +521,7 @@
   </div>
 
   <script
-    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
-    crossorigin=""
-  ></script>
-  <script
-    src="https://unpkg.com/@geoman-io/leaflet-geoman-free@2.17.0/dist/leaflet-geoman.min.js"
+    src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"
     crossorigin=""
   ></script>
   <script src="/app.js"></script>

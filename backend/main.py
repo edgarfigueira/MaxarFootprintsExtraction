@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 from backend.extractor import (
     ExtractionCancelledError,
     clear_tile_cache,
+    compare_job_with_osm,
     get_cache_stats,
     get_quadkeys_geojson,
     list_available_countries,
@@ -44,7 +45,7 @@ FRONTEND_DIR = BASE_DIR / "frontend"
 OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
 init_db()
 
-app = FastAPI(title="Maxar Footprints Extraction", version="2.2.0")
+app = FastAPI(title="Maxar Footprints Extraction", version="3.0.0")
 executor = ThreadPoolExecutor(max_workers=2)
 
 # Active in-memory jobs & cancellation events (persisted to SQLite on state transitions)
@@ -445,6 +446,42 @@ def api_job_download(job_id: str):
     if not output_file.exists():
         raise HTTPException(status_code=404, detail="Output file missing")
     return FileResponse(output_file, filename=output_file.name)
+
+
+@app.post("/api/jobs/{job_id}/osm-compare")
+def api_job_osm_compare(job_id: str):
+    """Compare a completed job's footprints with OpenStreetMap buildings via Overpass API."""
+    job = _resolve_job(job_id)
+    if not job or job.get("status") != "completed":
+        raise HTTPException(
+            status_code=400, detail="Only completed jobs can be compared with OSM."
+        )
+    try:
+        return compare_job_with_osm(
+            output_dir=OUTPUTS_DIR / job_id,
+            filters=job.get("filters"),
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"OSM Overpass error: {exc}")
+
+
+@app.get("/api/jobs/{job_id}/osm-missing-download")
+def api_job_osm_missing_download(job_id: str):
+    """Download GeoJSON containing only Maxar footprints missing from OpenStreetMap."""
+    missing_file = OUTPUTS_DIR / job_id / "exports" / "missing_in_osm.geojson"
+    if not missing_file.exists():
+        raise HTTPException(
+            status_code=404, detail="Run OSM comparison first to generate this file."
+        )
+    return FileResponse(
+        missing_file,
+        media_type="application/geo+json",
+        filename=f"{job_id}_missing_in_osm.geojson",
+    )
 
 
 app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="frontend")

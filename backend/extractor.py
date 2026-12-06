@@ -33,10 +33,11 @@ import geopandas as gpd
 import pandas as pd
 import requests
 from shapely import make_valid
-from shapely.geometry import box, mapping, shape
+from shapely.geometry import Polygon, box, mapping, shape
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 from shapely.prepared import prep
+from shapely.strtree import STRtree
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +53,7 @@ OutputFormat = Literal["geojson", "gpkg", "shp", "parquet", "kml", "csv"]
 ClipMode = Literal["clip", "intersects", "centroid"]
 TargetCRS = Literal["EPSG:4326", "EPSG:3763", "EPSG:3857", "utm_auto"]
 
-PREVIEW_LIMIT = 5000
+PREVIEW_LIMIT = 50000
 
 _links_cache: pd.DataFrame | None = None
 _links_lock = threading.Lock()
@@ -995,3 +996,171 @@ def run_extraction_pipeline(
         "aoi_area_m2": aoi_area_m2,
         "stats": stats,
     }
+
+
+OVERPASS_ENDPOINTS = [
+    "https://overpass-api.de/api/interpreter",
+    "https://lz4.overpass-api.de/api/interpreter",
+    "https://z.overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+    "https://overpass.private.coffee/api/interpreter",
+]
+
+
+def _fetch_osm_buildings(bbox: tuple[float, float, float, float]) -> list[Polygon]:
+    """Query Overpass API for OpenStreetMap buildings inside (min_lon, min_lat, max_lon, max_lat)."""
+    min_lon, min_lat, max_lon, max_lat = bbox
+    query = (
+        f"[out:json][timeout:30];"
+        f"("
+        f'way["building"]({min_lat:.6f},{min_lon:.6f},{max_lat:.6f},{max_lon:.6f});'
+        f'relation["building"]({min_lat:.6f},{min_lon:.6f},{max_lat:.6f},{max_lon:.6f});'
+        f");"
+        f"out geom;"
+    )
+
+    last_err: Exception | None = None
+    data = None
+    for endpoint in OVERPASS_ENDPOINTS:
+        try:
+            resp = requests.post(
+                endpoint,
+                data={"data": query},
+                headers={
+                    "User-Agent": "MaxarFootprintsExtraction/3.0 (https://github.com/edgarfigueira/MaxarFootprintsExtraction)",
+                    "Accept": "application/json",
+                },
+                timeout=35,
+            )
+            resp.raise_for_status()
+            parsed = resp.json()
+            if isinstance(parsed, dict) and "elements" in parsed:
+                data = parsed
+                break
+        except Exception as exc:
+            last_err = exc
+            continue
+
+    if data is None:
+        raise RuntimeError(f"Overpass API unreachable: {last_err}")
+
+    polygons: list[Polygon] = []
+    for elem in data.get("elements", []):
+        etype = elem.get("type")
+        if etype == "way":
+            geom_pts = elem.get("geometry") or []
+            if len(geom_pts) >= 4:
+                coords = [(p["lon"], p["lat"]) for p in geom_pts]
+                if coords[0] != coords[-1]:
+                    coords.append(coords[0])
+                try:
+                    poly = Polygon(coords)
+                    if not poly.is_valid:
+                        poly = make_valid(poly)
+                    poly = _extract_polygon_only(poly)
+                    if poly is not None and not poly.is_empty:
+                        polygons.append(poly)
+                except Exception:
+                    continue
+        elif etype == "relation":
+            for member in elem.get("members", []):
+                if member.get("role") == "outer" and member.get("geometry"):
+                    geom_pts = member["geometry"]
+                    if len(geom_pts) >= 4:
+                        coords = [(p["lon"], p["lat"]) for p in geom_pts]
+                        if coords[0] != coords[-1]:
+                            coords.append(coords[0])
+                        try:
+                            poly = Polygon(coords)
+                            if not poly.is_valid:
+                                poly = make_valid(poly)
+                            poly = _extract_polygon_only(poly)
+                            if poly is not None and not poly.is_empty:
+                                polygons.append(poly)
+                        except Exception:
+                            continue
+
+    return polygons
+
+
+def compare_job_with_osm(
+    output_dir: Path,
+    filters: dict[str, Any] | None = None,
+    max_bbox_deg: float = 0.18,
+) -> dict[str, Any]:
+    """
+    Compare a completed job's footprints against OpenStreetMap buildings (Overpass API)
+    and highlight buildings present in Maxar/Microsoft but missing in OSM.
+    """
+    master_path = output_dir / "merged" / "master.parquet"
+    if not master_path.exists():
+        raise FileNotFoundError("Master dataset not found for this job.")
+
+    gdf = gpd.read_parquet(master_path)
+    gdf = apply_attribute_filters(gdf, filters)
+    if gdf.empty:
+        raise ValueError("No footprints available to compare.")
+
+    min_lon, min_lat, max_lon, max_lat = gdf.total_bounds
+    span_lon = max_lon - min_lon
+    span_lat = max_lat - min_lat
+    if span_lon > max_bbox_deg or span_lat > max_bbox_deg:
+        raise ValueError(
+            f"Área demasiado grande para consulta Overpass ({span_lon:.2f}° × {span_lat:.2f}°). "
+            f"Desenha uma AOI mais pequena (ex: bairro, vila ou centro urbano <= ~15 km)."
+        )
+
+    osm_polys = _fetch_osm_buildings((min_lon, min_lat, max_lon, max_lat))
+    osm_count = len(osm_polys)
+
+    statuses: list[str] = []
+    if osm_polys:
+        tree = STRtree(osm_polys)
+        for geom in gdf.geometry:
+            idxs = tree.query(geom, predicate="intersects")
+            if len(idxs) > 0:
+                statuses.append("mapped_in_osm")
+            else:
+                statuses.append("missing_in_osm")
+    else:
+        statuses = ["missing_in_osm"] * len(gdf)
+
+    classified = gdf.copy()
+    classified["osm_status"] = statuses
+
+    missing_gdf = classified[classified["osm_status"] == "missing_in_osm"]
+    missing_count = int(len(missing_gdf))
+    mapped_count = int(len(classified) - missing_count)
+    total = int(len(classified))
+    osm_coverage_pct = round((mapped_count / total) * 100.0, 1) if total > 0 else 0.0
+
+    # Save missing-in-OSM buildings for download (QGIS / JOSM inspection)
+    export_dir = output_dir / "exports"
+    export_dir.mkdir(parents=True, exist_ok=True)
+    missing_path = export_dir / "missing_in_osm.geojson"
+    missing_gdf.to_file(missing_path, driver="GeoJSON")
+
+    # Save classified preview GeoJSON so map shows red/green gap status
+    merged_dir = output_dir / "merged"
+    classified_preview = classified.head(PREVIEW_LIMIT)
+    classified_preview_path = merged_dir / "osm_gap_preview.geojson"
+    classified_preview.to_file(classified_preview_path, driver="GeoJSON")
+
+    osm_features = [
+        {"type": "Feature", "geometry": mapping(p), "properties": {"source": "osm"}}
+        for p in osm_polys[:20000]
+    ]
+
+    return {
+        "summary": {
+            "maxar_count": total,
+            "osm_count": osm_count,
+            "missing_in_osm_count": missing_count,
+            "mapped_in_osm_count": mapped_count,
+            "osm_coverage_pct": osm_coverage_pct,
+        },
+        "missing_file": str(missing_path),
+        "classified_geojson": json.loads(classified_preview.to_json()),
+        "osm_geojson": {"type": "FeatureCollection", "features": osm_features},
+    }
+
