@@ -339,6 +339,10 @@ def api_countries():
 
 @app.get("/api/geocode")
 def api_geocode(q: str = Query(..., min_length=2)):
+    results: list[dict[str, Any]] = []
+    last_err: Exception | None = None
+
+    # 1. Primary: Nominatim (supports full administrative polygons)
     try:
         resp = requests.get(
             NOMINATIM_URL,
@@ -349,36 +353,100 @@ def api_geocode(q: str = Query(..., min_length=2)):
                 "limit": 6,
             },
             headers=NOMINATIM_HEADERS,
-            timeout=15,
+            timeout=10,
         )
         resp.raise_for_status()
         items = resp.json()
+        for item in items:
+            geojson = item.get("geojson")
+            bbox = item.get("boundingbox")
+            has_polygon = bool(
+                geojson and geojson.get("type") in ("Polygon", "MultiPolygon")
+            )
+            if not has_polygon and bbox and len(bbox) == 4:
+                geojson = _bbox_to_polygon_geojson(bbox)
+            if not geojson:
+                continue
+            results.append(
+                {
+                    "display_name": item.get("display_name", q),
+                    "category": item.get("category", ""),
+                    "type": item.get("type", ""),
+                    "has_polygon": has_polygon,
+                    "geojson": geojson,
+                }
+            )
+        if results:
+            return {"results": results}
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Nominatim search failed: {exc}")
+        last_err = exc
+        logger.warning("Nominatim geocode failed, trying Photon fallback: %s", exc)
 
-    results = []
-    for item in items:
-        geojson = item.get("geojson")
-        bbox = item.get("boundingbox")
-        has_polygon = bool(
-            geojson and geojson.get("type") in ("Polygon", "MultiPolygon")
+    # 2. Fallback 1: Photon (Komoot) — OSM-based, cloud-friendly, zero API key
+    try:
+        resp = requests.get(
+            "https://photon.komoot.io/api/",
+            params={"q": q, "limit": 6},
+            headers={"User-Agent": NOMINATIM_HEADERS["User-Agent"]},
+            timeout=10,
         )
-        if not has_polygon and bbox and len(bbox) == 4:
-            geojson = _bbox_to_polygon_geojson(bbox)
+        resp.raise_for_status()
+        feats = resp.json().get("features", [])
+        for feat in feats:
+            props = feat.get("properties") or {}
+            geom = feat.get("geometry") or {}
+            coords = geom.get("coordinates") or []
+            ext = props.get("extent")  # [min_lon, max_lat, max_lon, min_lat]
+            if ext and len(ext) == 4:
+                geojson = _bbox_to_polygon_geojson([ext[3], ext[1], ext[0], ext[2]])
+            elif len(coords) >= 2:
+                lon, lat = float(coords[0]), float(coords[1])
+                d = 0.03
+                geojson = _bbox_to_polygon_geojson([lat - d, lat + d, lon - d, lon + d])
+            else:
+                continue
+            parts = [props.get("name"), props.get("city"), props.get("state"), props.get("country")]
+            display_name = ", ".join(p for p in parts if p) or q
+            results.append(
+                {
+                    "display_name": display_name,
+                    "category": props.get("osm_key", ""),
+                    "type": props.get("osm_value", ""),
+                    "has_polygon": False,
+                    "geojson": geojson,
+                }
+            )
+        if results:
+            return {"results": results}
+    except Exception as exc:
+        last_err = exc
+        logger.warning("Photon geocode failed, trying Open-Meteo fallback: %s", exc)
 
-        if not geojson:
-            continue
-
-        results.append(
-            {
-                "display_name": item.get("display_name", q),
-                "category": item.get("category", ""),
-                "type": item.get("type", ""),
-                "has_polygon": has_polygon,
-                "geojson": geojson,
-            }
+    # 3. Fallback 2: Open-Meteo Geocoding — high-availability cloud fallback
+    try:
+        resp = requests.get(
+            "https://geocoding-api.open-meteo.com/v1/search",
+            params={"name": q, "count": 6, "format": "json"},
+            timeout=10,
         )
-    return {"results": results}
+        resp.raise_for_status()
+        for item in resp.json().get("results", []):
+            lat = float(item["latitude"])
+            lon = float(item["longitude"])
+            d = 0.035
+            parts = [item.get("name"), item.get("admin1"), item.get("country")]
+            results.append(
+                {
+                    "display_name": ", ".join(p for p in parts if p) or q,
+                    "category": "place",
+                    "type": item.get("feature_code", ""),
+                    "has_polygon": False,
+                    "geojson": _bbox_to_polygon_geojson([lat - d, lat + d, lon - d, lon + d]),
+                }
+            )
+        return {"results": results}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Geocoding failed: {last_err or exc}")
 
 
 @app.post("/api/upload-aoi")
