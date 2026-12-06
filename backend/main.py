@@ -206,6 +206,7 @@ class ExtractRequest(BaseModel):
     overlap_threshold: float = Field(default=0.25, ge=0.05, le=0.95)
     prefer_subdivided: bool = True
     max_tiles: int | None = Field(default=None, ge=1)
+    overpass_elements: list[dict[str, Any]] | None = None
 
 
 class ReexportRequest(BaseModel):
@@ -223,6 +224,7 @@ class FetchOsmRequest(BaseModel):
     hybrid_strategy: HybridStrategyType = "osm_priority"
     overlap_threshold: float = Field(default=0.25, ge=0.05, le=0.95)
     prefer_subdivided: bool = True
+    overpass_elements: list[dict[str, Any]] | None = None
 
 
 class UrbanDensityRequest(BaseModel):
@@ -295,6 +297,7 @@ def _run_job(job_id: str, req: ExtractRequest, cancel_event: threading.Event) ->
             overlap_threshold=req.overlap_threshold,
             prefer_subdivided=req.prefer_subdivided,
             max_tiles=req.max_tiles,
+            overpass_elements=req.overpass_elements,
             progress_callback=on_progress,
             cancel_event=cancel_event,
         )
@@ -657,6 +660,7 @@ def api_job_fetch_osm(
             hybrid_strategy=opts.hybrid_strategy,
             overlap_threshold=opts.overlap_threshold,
             prefer_subdivided=opts.prefer_subdivided,
+            overpass_elements=opts.overpass_elements,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

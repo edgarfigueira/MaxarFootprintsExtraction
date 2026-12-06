@@ -47,12 +47,25 @@ DATASET_LINKS_URL = (
     "https://minedbuildings.z5.web.core.windows.net/global-buildings/dataset-links.csv"
 )
 
-OVERPASS_ENDPOINTS = [
+OVERPASS_REGIONAL_ENDPOINTS: dict[str, str] = {
+    "eu": "https://ovp.dresel.systems/api/interpreter",
+    "na": "https://ovp.dresel.systems/api-na/interpreter",
+    "ca": "https://ovp.dresel.systems/api-ca/interpreter",
+    "sa": "https://ovp.dresel.systems/api-sa/interpreter",
+    "as": "https://ovp.dresel.systems/api-as/interpreter",
+    "af": "https://ovp.dresel.systems/api-af/interpreter",
+    "oc": "https://ovp.dresel.systems/api-oc/interpreter",
+}
+
+OVERPASS_GLOBAL_ENDPOINTS: list[str] = [
+    "https://maps.vk.com/osm/tools/overpass/api/interpreter",
     "https://overpass-api.de/api/interpreter",
     "https://overpass.private.coffee/api/interpreter",
-    "https://lz4.overpass-api.de/api/interpreter",
-    "https://z.overpass-api.de/api/interpreter",
-    "https://overpass.kumi.systems/api/interpreter",
+]
+
+OVERPASS_ENDPOINTS: list[str] = [
+    OVERPASS_REGIONAL_ENDPOINTS["eu"],
+    *OVERPASS_GLOBAL_ENDPOINTS,
 ]
 
 OutputFormat = Literal["geojson", "gpkg", "shp", "parquet", "kml", "csv"]
@@ -477,14 +490,27 @@ def _read_tile_features(
     return records
 
 
-def _rings_from_member_geoms(member_geoms: list[list[dict[str, float]]]) -> list[Polygon]:
+def _extract_coord_pairs(geom_pts: Any) -> list[tuple[float, float]]:
+    """Convert Overpass geometry points ({lat, lon} dicts or compact [lon, lat] lists) to (lon, lat) pairs."""
+    coords: list[tuple[float, float]] = []
+    if not isinstance(geom_pts, list):
+        return coords
+    for p in geom_pts:
+        if isinstance(p, dict) and "lon" in p and "lat" in p:
+            coords.append((float(p["lon"]), float(p["lat"])))
+        elif isinstance(p, (list, tuple)) and len(p) >= 2:
+            coords.append((float(p[0]), float(p[1])))
+    return coords
+
+
+def _rings_from_member_geoms(member_geoms: list[Any]) -> list[Polygon]:
     """Assemble closed Polygons from OSM relation ways (supporting multi-way open rings)."""
     polys: list[Polygon] = []
     open_lines: list[LineString] = []
     for geom_pts in member_geoms:
-        if len(geom_pts) < 2:
+        coords = _extract_coord_pairs(geom_pts)
+        if len(coords) < 2:
             continue
-        coords = [(p["lon"], p["lat"]) for p in geom_pts]
         if len(coords) >= 4 and coords[0] == coords[-1]:
             try:
                 p = Polygon(coords)
@@ -509,81 +535,199 @@ def _rings_from_member_geoms(member_geoms: list[list[dict[str, float]]]) -> list
     return polys
 
 
-def _fetch_osm_building_records(
+def _select_overpass_endpoints(
     bbox: tuple[float, float, float, float],
-    aoi_geom: BaseGeometry | None = None,
-    prepared_aoi: Any | None = None,
-    clip_mode: ClipMode = "clip",
-) -> list[dict[str, Any]]:
+) -> list[tuple[str, bool]]:
     """
-    Query Overpass API for OSM buildings (ways & multipolygon relations with outer+inner rings),
-    extract semantic tags (building, building:levels, height, name), and clip to AOI.
+    Build an ordered list of (endpoint_url, is_regional) pairs tailored to the AOI bbox.
+    Regional ovp.dresel.systems instances come first (fast, free, daily Geofabrik updates),
+    followed by global public instances (VK Maps, FOSSGIS, private.coffee).
     """
     min_lon, min_lat, max_lon, max_lat = bbox
+    mid_lon = (min_lon + max_lon) / 2.0
+    mid_lat = (min_lat + max_lat) / 2.0
+
+    regional_keys: list[str] = []
+    # Europe (incl. Azores & Madeira in Geofabrik europe extract)
+    if -32.0 <= mid_lon <= 60.0 and 31.0 <= mid_lat <= 72.0:
+        regional_keys.append("eu")
+    # Africa (incl. Canary Islands & Cape Verde)
+    if -26.0 <= mid_lon <= 55.0 and -36.0 <= mid_lat <= 38.0:
+        regional_keys.append("af")
+    # North America (incl. Mexico)
+    if -170.0 <= mid_lon <= -50.0 and 14.0 <= mid_lat <= 84.0:
+        regional_keys.append("na")
+    # Central America & Caribbean
+    if -93.0 <= mid_lon <= -58.0 and 6.0 <= mid_lat <= 28.0:
+        regional_keys.append("ca")
+    # South America
+    if -92.0 <= mid_lon <= -32.0 and -58.0 <= mid_lat <= 14.0:
+        regional_keys.append("sa")
+    # Oceania
+    if (mid_lon >= 110.0 or mid_lon <= -130.0) and -50.0 <= mid_lat <= 22.0:
+        regional_keys.append("oc")
+    # Asia
+    if 25.0 <= mid_lon <= 180.0 and -12.0 <= mid_lat <= 78.0:
+        regional_keys.append("as")
+
+    endpoints: list[tuple[str, bool]] = []
+    seen: set[str] = set()
+    for rk in regional_keys:
+        url = OVERPASS_REGIONAL_ENDPOINTS[rk]
+        if url not in seen:
+            endpoints.append((url, True))
+            seen.add(url)
+    for url in OVERPASS_GLOBAL_ENDPOINTS:
+        if url not in seen:
+            endpoints.append((url, False))
+            seen.add(url)
+    return endpoints
+
+
+def _extract_overpass_error_snippet(resp: requests.Response) -> str:
+    """Turn raw HTTP/HTML/XML Overpass error responses into concise diagnostic text."""
+    code = resp.status_code
+    if code == 429:
+        return "HTTP 429 (rate-limited)"
+    if code in (502, 503, 504):
+        return f"HTTP {code} (busy/timeout)"
+    if code in (403, 406):
+        return f"HTTP {code} (server IP blocked)"
+    raw = (resp.text or "").strip()
+    if raw:
+        plain = re.sub(r"<[^>]+>", " ", raw)
+        plain = re.sub(r"\s+", " ", plain).strip()
+        if plain:
+            return f"HTTP {code}: {plain[:120]}"
+    return f"HTTP {code} (non-JSON response)"
+
+
+def _query_overpass_single_bbox(
+    bbox: tuple[float, float, float, float],
+    endpoints: list[tuple[str, bool]],
+    timeout_sec: int = 55,
+    cancel_event: threading.Event | None = None,
+) -> tuple[list[dict[str, Any]], str]:
+    """Query Overpass mirrors in order with strict JSON/remark validation and regional empty fallback."""
+    min_lon, min_lat, max_lon, max_lat = bbox
     query = (
-        f"[out:json][timeout:30];"
+        f"[out:json][timeout:{timeout_sec}];"
         f"("
         f'way["building"]({min_lat:.6f},{min_lon:.6f},{max_lat:.6f},{max_lon:.6f});'
         f'relation["building"]({min_lat:.6f},{min_lon:.6f},{max_lat:.6f},{max_lon:.6f});'
         f");"
         f"out tags geom;"
     )
+    headers = {
+        "User-Agent": "MaxarFootprintsExtraction/4.1.5 (+https://github.com/edgarfigueira/MaxarFootprintsExtraction)",
+        "Accept": "application/json",
+    }
 
-    last_err: Exception | None = None
-    data = None
-    for endpoint in OVERPASS_ENDPOINTS:
+    errors: list[str] = []
+    empty_fallback_endpoint: str | None = None
+
+    for endpoint, is_regional in endpoints:
+        _check_cancelled(cancel_event)
         try:
             resp = requests.post(
                 endpoint,
                 data={"data": query},
-                headers={
-                    "User-Agent": "MaxarFootprintsExtraction/4.1 (edgarjunceiro@gmail.com; https://github.com/edgarfigueira/MaxarFootprintsExtraction)",
-                    "Accept": "application/json",
-                },
-                timeout=35,
+                headers=headers,
+                timeout=timeout_sec + 10,
             )
-            resp.raise_for_status()
+            if resp.status_code != 200:
+                errors.append(f"{endpoint.split('/')[2]}: {_extract_overpass_error_snippet(resp)}")
+                continue
+
+            body_stripped = resp.text.lstrip()
+            if not body_stripped.startswith("{"):
+                # Some mirrors (e.g. private.coffee) return HTTP 200 HTML/XML on backend socket error
+                errors.append(f"{endpoint.split('/')[2]}: {_extract_overpass_error_snippet(resp)}")
+                continue
+
             parsed = resp.json()
-            if isinstance(parsed, dict) and "elements" in parsed:
-                data = parsed
-                break
+            if not isinstance(parsed, dict) or "elements" not in parsed:
+                errors.append(f"{endpoint.split('/')[2]}: unexpected JSON structure")
+                continue
+
+            remark = str(parsed.get("remark") or "").strip()
+            elements = parsed.get("elements") or []
+            if remark and any(tok in remark.lower() for tok in ("error", "timed out", "timeout", "memory")):
+                errors.append(f"{endpoint.split('/')[2]}: {remark[:100]}")
+                continue
+
+            # If a regional Geofabrik mirror returns 0 elements, keep checking remaining mirrors
+            # in case the AOI lies across a regional boundary (e.g., Canary Islands / Turkey / Mexico).
+            if len(elements) == 0 and is_regional:
+                if empty_fallback_endpoint is None:
+                    empty_fallback_endpoint = endpoint
+                continue
+
+            return elements, endpoint
+        except ExtractionCancelledError:
+            raise
         except Exception as exc:
-            last_err = exc
+            host = endpoint.split("/")[2] if "://" in endpoint else endpoint
+            errors.append(f"{host}: {type(exc).__name__}")
             continue
 
-    if data is None:
-        raise RuntimeError(f"Overpass API unreachable: {last_err}")
+    if empty_fallback_endpoint is not None:
+        return [], empty_fallback_endpoint
 
+    summary = "; ".join(errors[:3]) if errors else "all mirrors failed"
+    raise RuntimeError(f"Overpass API indisponível ({summary})")
+
+
+def _parse_overpass_elements(
+    elements: list[dict[str, Any]],
+    aoi_geom: BaseGeometry | None = None,
+    prepared_aoi: Any | None = None,
+    clip_mode: ClipMode = "clip",
+) -> list[dict[str, Any]]:
+    """
+    Parse raw or compact Overpass building elements (ways & multipolygon relations with
+    outer+inner rings), deduplicate by OSM id, extract semantic tags, and clip to AOI.
+    """
     records: list[dict[str, Any]] = []
-    for elem in data.get("elements", []):
-        etype = elem.get("type")
+    seen_ids: set[tuple[str, str]] = set()
+
+    for elem in elements:
+        if not isinstance(elem, dict):
+            continue
+        etype = str(elem.get("type") or "")
         eid = elem.get("id", "")
+        if etype and eid != "":
+            key = (etype, str(eid))
+            if key in seen_ids:
+                continue
+            seen_ids.add(key)
+
         tags = elem.get("tags") or {}
         poly: BaseGeometry | None = None
 
         if etype == "way":
-            geom_pts = elem.get("geometry") or []
-            if len(geom_pts) >= 4:
-                coords = [(p["lon"], p["lat"]) for p in geom_pts]
+            coords = _extract_coord_pairs(elem.get("geometry") or [])
+            if len(coords) >= 3:
                 if coords[0] != coords[-1]:
                     coords.append(coords[0])
-                try:
-                    raw_poly = Polygon(coords)
-                    if not raw_poly.is_valid:
-                        raw_poly = make_valid(raw_poly)
-                    poly = _extract_polygon_only(raw_poly)
-                except Exception:
-                    poly = None
+                if len(coords) >= 4:
+                    try:
+                        raw_poly = Polygon(coords)
+                        if not raw_poly.is_valid:
+                            raw_poly = make_valid(raw_poly)
+                        poly = _extract_polygon_only(raw_poly)
+                    except Exception:
+                        poly = None
         elif etype == "relation":
             outer_ways = [
                 m["geometry"]
                 for m in elem.get("members", [])
-                if m.get("role", "outer") != "inner" and m.get("geometry")
+                if isinstance(m, dict) and m.get("role", "outer") != "inner" and m.get("geometry")
             ]
             inner_ways = [
                 m["geometry"]
                 for m in elem.get("members", [])
-                if m.get("role") == "inner" and m.get("geometry")
+                if isinstance(m, dict) and m.get("role") == "inner" and m.get("geometry")
             ]
             outer_polys = _rings_from_member_geoms(outer_ways)
             if outer_polys:
@@ -625,6 +769,70 @@ def _fetch_osm_building_records(
         )
 
     return records
+
+
+def _fetch_osm_building_records(
+    bbox: tuple[float, float, float, float],
+    aoi_geom: BaseGeometry | None = None,
+    prepared_aoi: Any | None = None,
+    clip_mode: ClipMode = "clip",
+    cancel_event: threading.Event | None = None,
+) -> list[dict[str, Any]]:
+    """
+    Query Overpass API for OSM buildings (ways & multipolygon relations with outer+inner rings),
+    with regional/global failover and automatic 2x2 sub-bbox tiling fallback for dense areas.
+    """
+    endpoints = _select_overpass_endpoints(bbox)
+    min_lon, min_lat, max_lon, max_lat = bbox
+    span_lon = max_lon - min_lon
+    span_lat = max_lat - min_lat
+
+    try:
+        elements, used_ep = _query_overpass_single_bbox(
+            bbox=bbox,
+            endpoints=endpoints,
+            timeout_sec=55,
+            cancel_event=cancel_event,
+        )
+        logger.info("Fetched %d OSM elements from %s", len(elements), used_ep)
+    except ExtractionCancelledError:
+        raise
+    except Exception as first_exc:
+        if max(span_lon, span_lat) <= 0.08:
+            raise
+        # Automatic 2x2 quadrant split when a large dense city bbox times out
+        logger.warning(
+            "Single-bbox Overpass query failed (%s); retrying with 2x2 sub-bbox tiling.",
+            first_exc,
+        )
+        mid_lon = (min_lon + max_lon) / 2.0
+        mid_lat = (min_lat + max_lat) / 2.0
+        sub_bboxes = [
+            (min_lon, min_lat, mid_lon, mid_lat),
+            (mid_lon, min_lat, max_lon, mid_lat),
+            (min_lon, mid_lat, mid_lon, max_lat),
+            (mid_lon, mid_lat, max_lon, max_lat),
+        ]
+        elements = []
+        active_endpoints = list(endpoints)
+        for sub_box in sub_bboxes:
+            _check_cancelled(cancel_event)
+            sub_els, used_ep = _query_overpass_single_bbox(
+                bbox=sub_box,
+                endpoints=active_endpoints,
+                timeout_sec=40,
+                cancel_event=cancel_event,
+            )
+            elements.extend(sub_els)
+            # Prioritize the working endpoint for the remaining quadrants
+            active_endpoints.sort(key=lambda pair: 0 if pair[0] == used_ep else 1)
+
+    return _parse_overpass_elements(
+        elements=elements,
+        aoi_geom=aoi_geom,
+        prepared_aoi=prepared_aoi,
+        clip_mode=clip_mode,
+    )
 
 
 def _estimate_local_utm_crs(
@@ -1293,33 +1501,44 @@ def fetch_osm_for_existing_job(
     hybrid_strategy: HybridStrategy = "osm_priority",
     overlap_threshold: float = 0.25,
     prefer_subdivided: bool = True,
+    overpass_elements: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """
-    Fetch OpenStreetMap buildings for a previously Maxar-only job, save osm_master.parquet,
-    conflate hybrid_master.parquet, and return updated multi-source stats & metadata.
+    Fetch OpenStreetMap buildings for a previously Maxar-only job (either server-side via
+    Overpass mirrors or directly from browser-assisted Overpass elements), save
+    osm_master.parquet, conflate hybrid_master.parquet, and return updated multi-source stats.
     """
     maxar_gdf = _load_master(output_dir, "maxar")
     aoi_geom = parse_aoi_geometry(aoi_geojson) if aoi_geojson is not None else None
     prepared_aoi = prep(aoi_geom) if aoi_geom is not None else None
 
-    if aoi_geom is not None:
-        bbox = aoi_geom.bounds
-    elif maxar_gdf is not None and not maxar_gdf.empty:
-        bbox = tuple(float(x) for x in maxar_gdf.total_bounds)  # type: ignore[assignment]
+    if overpass_elements is not None:
+        osm_records = _parse_overpass_elements(
+            elements=overpass_elements,
+            aoi_geom=aoi_geom,
+            prepared_aoi=prepared_aoi,
+            clip_mode=clip_mode,
+        )
     else:
-        raise ValueError("Não existe AOI nem geometrias para determinar a área OSM.")
+        if aoi_geom is not None:
+            bbox = aoi_geom.bounds
+        elif maxar_gdf is not None and not maxar_gdf.empty:
+            bbox = tuple(float(x) for x in maxar_gdf.total_bounds)  # type: ignore[assignment]
+        else:
+            raise ValueError("Não existe AOI nem geometrias para determinar a área OSM.")
 
-    span_lon = bbox[2] - bbox[0]
-    span_lat = bbox[3] - bbox[1]
-    if span_lon > MAX_OSM_BBOX_DEG or span_lat > MAX_OSM_BBOX_DEG:
-        raise ValueError(
-            f"Área demasiado grande para a Overpass API ({span_lon:.2f}° × {span_lat:.2f}°). "
-            f"Usa uma AOI mais pequena (≤ ~20 km) para carregar o OSM."
+        span_lon = bbox[2] - bbox[0]
+        span_lat = bbox[3] - bbox[1]
+        if span_lon > MAX_OSM_BBOX_DEG or span_lat > MAX_OSM_BBOX_DEG:
+            raise ValueError(
+                f"Área demasiado grande para a Overpass API ({span_lon:.2f}° × {span_lat:.2f}°). "
+                f"Usa uma AOI mais pequena (≤ ~20 km) para carregar o OSM."
+            )
+
+        osm_records = _fetch_osm_building_records(
+            bbox=bbox, aoi_geom=aoi_geom, prepared_aoi=prepared_aoi, clip_mode=clip_mode
         )
 
-    osm_records = _fetch_osm_building_records(
-        bbox=bbox, aoi_geom=aoi_geom, prepared_aoi=prepared_aoi, clip_mode=clip_mode
-    )
     osm_gdf = (
         gpd.GeoDataFrame(osm_records, geometry="geometry", crs="EPSG:4326")
         if osm_records
@@ -1330,6 +1549,7 @@ def fetch_osm_for_existing_job(
     osm_gdf, resolved_utm, calc_aoi_area = enrich_with_metrics(
         osm_gdf, aoi_geom=aoi_geom, utm_crs=utm_crs
     )
+    osm_gdf = _normalize_schema(osm_gdf, "osm")
     final_aoi_area = aoi_area_m2 if aoi_area_m2 is not None else calc_aoi_area
 
     merged_dir = output_dir / "merged"
@@ -1485,6 +1705,7 @@ def run_extraction_pipeline(
     overlap_threshold: float = 0.25,
     prefer_subdivided: bool = True,
     max_tiles: int | None = None,
+    overpass_elements: list[dict[str, Any]] | None = None,
     progress_callback: Callable[[int, str, str], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
@@ -1637,12 +1858,21 @@ def run_extraction_pipeline(
             else:
                 notify(64, "osm", "Fetching OpenStreetMap buildings via Overpass API...")
                 try:
-                    osm_records = _fetch_osm_building_records(
-                        bbox=b,
-                        aoi_geom=aoi_geom,
-                        prepared_aoi=prepared_aoi,
-                        clip_mode=clip_mode,
-                    )
+                    if overpass_elements is not None:
+                        osm_records = _parse_overpass_elements(
+                            elements=overpass_elements,
+                            aoi_geom=aoi_geom,
+                            prepared_aoi=prepared_aoi,
+                            clip_mode=clip_mode,
+                        )
+                    else:
+                        osm_records = _fetch_osm_building_records(
+                            bbox=b,
+                            aoi_geom=aoi_geom,
+                            prepared_aoi=prepared_aoi,
+                            clip_mode=clip_mode,
+                            cancel_event=cancel_event,
+                        )
                     osm_gdf = (
                         gpd.GeoDataFrame(osm_records, geometry="geometry", crs="EPSG:4326")
                         if osm_records
@@ -1659,13 +1889,17 @@ def run_extraction_pipeline(
                     osm_status = "ok"
                     osm_message = f"{len(osm_gdf):,} edifícios obtidos do OpenStreetMap."
                     notify(74, "osm", osm_message)
+                except ExtractionCancelledError:
+                    raise
                 except Exception as exc:
                     if data_source == "osm":
                         raise RuntimeError(f"Falha ao obter dados do OpenStreetMap: {exc}") from exc
                     osm_status = "failed"
+                    err_str = str(exc)
+                    prefix = "" if err_str.lower().startswith("overpass") else "Overpass API indisponível: "
                     osm_message = (
-                        f"Overpass API indisponível ({exc}). Extração concluída com Só Maxar — "
-                        f"podes tentar carregar o OSM mais tarde na aba Análise."
+                        f"{prefix}{err_str}. Extração concluída com Só Maxar — "
+                        f"a tentar fallback pelo browser ou carrega o OSM na aba Análise."
                     )
                     notify(74, "osm", f"[AVISO] {osm_message}")
 

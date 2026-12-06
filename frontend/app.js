@@ -1543,7 +1543,245 @@ async function loadCountries() {
   }
 }
 
+// ================= BROWSER-ASSISTED OVERPASS FALLBACK =================
+const BROWSER_OVERPASS_REGIONAL = {
+  eu: "https://ovp.dresel.systems/api/interpreter",
+  na: "https://ovp.dresel.systems/api-na/interpreter",
+  ca: "https://ovp.dresel.systems/api-ca/interpreter",
+  sa: "https://ovp.dresel.systems/api-sa/interpreter",
+  as: "https://ovp.dresel.systems/api-as/interpreter",
+  af: "https://ovp.dresel.systems/api-af/interpreter",
+  oc: "https://ovp.dresel.systems/api-oc/interpreter",
+};
+
+const BROWSER_OVERPASS_GLOBAL = [
+  "https://overpass-api.de/api/interpreter",
+  "https://maps.vk.com/osm/tools/overpass/api/interpreter",
+  "https://overpass.private.coffee/api/interpreter",
+];
+
+function computeGeoJsonBbox(geojson) {
+  if (!geojson) return null;
+  let minLon = Infinity;
+  let minLat = Infinity;
+  let maxLon = -Infinity;
+  let maxLat = -Infinity;
+
+  const visitCoords = (node) => {
+    if (!Array.isArray(node) || node.length === 0) return;
+    if (typeof node[0] === "number" && typeof node[1] === "number") {
+      if (node[0] < minLon) minLon = node[0];
+      if (node[0] > maxLon) maxLon = node[0];
+      if (node[1] < minLat) minLat = node[1];
+      if (node[1] > maxLat) maxLat = node[1];
+      return;
+    }
+    for (const child of node) visitCoords(child);
+  };
+
+  const visitGeom = (g) => {
+    if (!g) return;
+    if (g.type === "FeatureCollection") {
+      for (const f of g.features || []) visitGeom(f);
+    } else if (g.type === "Feature") {
+      visitGeom(g.geometry);
+    } else if (g.type === "GeometryCollection") {
+      for (const sg of g.geometries || []) visitGeom(sg);
+    } else if (g.coordinates) {
+      visitCoords(g.coordinates);
+    }
+  };
+
+  visitGeom(geojson);
+  if (!Number.isFinite(minLon) || !Number.isFinite(minLat)) return null;
+  return [minLon, minLat, maxLon, maxLat];
+}
+
+function selectBrowserOverpassEndpoints(bbox) {
+  const [minLon, minLat, maxLon, maxLat] = bbox;
+  const midLon = (minLon + maxLon) / 2;
+  const midLat = (minLat + maxLat) / 2;
+
+  const keys = [];
+  if (midLon >= -32 && midLon <= 60 && midLat >= 31 && midLat <= 72) keys.push("eu");
+  if (midLon >= -26 && midLon <= 55 && midLat >= -36 && midLat <= 38) keys.push("af");
+  if (midLon >= -170 && midLon <= -50 && midLat >= 14 && midLat <= 84) keys.push("na");
+  if (midLon >= -93 && midLon <= -58 && midLat >= 6 && midLat <= 28) keys.push("ca");
+  if (midLon >= -92 && midLon <= -32 && midLat >= -58 && midLat <= 14) keys.push("sa");
+  if ((midLon >= 110 || midLon <= -130) && midLat >= -50 && midLat <= 22) keys.push("oc");
+  if (midLon >= 25 && midLon <= 180 && midLat >= -12 && midLat <= 78) keys.push("as");
+
+  const list = [];
+  const seen = new Set();
+  for (const k of keys) {
+    const url = BROWSER_OVERPASS_REGIONAL[k];
+    if (url && !seen.has(url)) {
+      list.push([url, true]);
+      seen.add(url);
+    }
+  }
+  for (const url of BROWSER_OVERPASS_GLOBAL) {
+    if (!seen.has(url)) {
+      list.push([url, false]);
+      seen.add(url);
+    }
+  }
+  return list;
+}
+
+function compactOverpassElements(elements) {
+  const compact = [];
+  const round6 = (n) => Math.round(n * 1e6) / 1e6;
+  const packGeom = (pts) =>
+    (pts || [])
+      .filter((p) => p && typeof p.lon === "number" && typeof p.lat === "number")
+      .map((p) => [round6(p.lon), round6(p.lat)]);
+
+  for (const el of elements || []) {
+    if (!el || (el.type !== "way" && el.type !== "relation")) continue;
+    const rawTags = el.tags || {};
+    const tags = {};
+    if (rawTags.building != null) tags.building = String(rawTags.building);
+    if (rawTags["building:levels"] != null) tags["building:levels"] = String(rawTags["building:levels"]);
+    if (rawTags.height != null) tags.height = String(rawTags.height);
+    if (rawTags.name != null) tags.name = String(rawTags.name);
+
+    if (el.type === "way") {
+      const geom = packGeom(el.geometry);
+      if (geom.length >= 3) {
+        compact.push({ type: "way", id: el.id, tags, geometry: geom });
+      }
+    } else if (el.type === "relation") {
+      const members = [];
+      for (const m of el.members || []) {
+        if (!m || !Array.isArray(m.geometry)) continue;
+        const g = packGeom(m.geometry);
+        if (g.length >= 2) {
+          members.push({ role: m.role || "outer", geometry: g });
+        }
+      }
+      if (members.length > 0) {
+        compact.push({ type: "relation", id: el.id, tags, members });
+      }
+    }
+  }
+  return compact;
+}
+
+async function fetchOverpassFromBrowser(aoiGeojson) {
+  const bbox = computeGeoJsonBbox(aoiGeojson);
+  if (!bbox) throw new Error("AOI bbox unavailable for browser Overpass fetch.");
+  const [minLon, minLat, maxLon, maxLat] = bbox;
+  if (maxLon - minLon > 0.25 || maxLat - minLat > 0.25) {
+    throw new Error("AOI > 0.25° (too large for Overpass API).");
+  }
+
+  const query =
+    `[out:json][timeout:55];` +
+    `(` +
+    `way["building"](${minLat.toFixed(6)},${minLon.toFixed(6)},${maxLat.toFixed(6)},${maxLon.toFixed(6)});` +
+    `relation["building"](${minLat.toFixed(6)},${minLon.toFixed(6)},${maxLat.toFixed(6)},${maxLon.toFixed(6)});` +
+    `);out tags geom;`;
+
+  const endpoints = selectBrowserOverpassEndpoints(bbox);
+  let sawEmptyRegional = false;
+  let lastErr = "Overpass unreachable from browser";
+
+  for (const [url, isRegional] of endpoints) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 60000);
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+          Accept: "application/json",
+        },
+        body: new URLSearchParams({ data: query }),
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        lastErr = `HTTP ${res.status}`;
+        continue;
+      }
+      const txt = await res.text();
+      if (!txt.trimStart().startsWith("{")) {
+        lastErr = "Non-JSON Overpass error response";
+        continue;
+      }
+      const parsed = JSON.parse(txt);
+      if (!parsed || !Array.isArray(parsed.elements)) {
+        lastErr = "Unexpected Overpass payload";
+        continue;
+      }
+      const remark = String(parsed.remark || "").toLowerCase();
+      if (remark && /(error|timed out|timeout|memory)/.test(remark)) {
+        lastErr = parsed.remark;
+        continue;
+      }
+      if (parsed.elements.length === 0 && isRegional) {
+        sawEmptyRegional = true;
+        continue;
+      }
+      return compactOverpassElements(parsed.elements);
+    } catch (err) {
+      lastErr = err?.name === "AbortError" ? "Timeout" : err?.message || "Network error";
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  if (sawEmptyRegional) return [];
+  throw new Error(lastErr);
+}
+
+async function fetchOsmWithBrowserFallback(jobId, aoiGeojson, opts = {}, onStatus = null) {
+  const baseBody = {
+    hybrid_strategy: opts.hybrid_strategy || hybStrategy.value || "osm_priority",
+    overlap_threshold:
+      opts.overlap_threshold != null
+        ? opts.overlap_threshold
+        : (parseInt(hybOverlap.value, 10) || 25) / 100.0,
+    prefer_subdivided:
+      opts.prefer_subdivided != null ? opts.prefer_subdivided : hybSubdivide.checked,
+  };
+
+  let serverErr = null;
+  if (!opts.skipServerTry) {
+    const res = await fetch(`/api/jobs/${jobId}/fetch-osm`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(baseBody),
+    });
+    const data = await res.json();
+    if (res.ok) return data;
+    if (res.status === 400 || !aoiGeojson) {
+      throw new Error(data.detail || "OSM error");
+    }
+    serverErr = data.detail || `HTTP ${res.status}`;
+  }
+
+  if (!aoiGeojson) {
+    throw new Error(serverErr || "AOI unavailable for browser OSM fallback");
+  }
+
+  if (onStatus) onStatus(tr("osm_fetching_browser_msg"));
+  const elements = await fetchOverpassFromBrowser(aoiGeojson);
+
+  const res2 = await fetch(`/api/jobs/${jobId}/fetch-osm`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...baseBody, overpass_elements: elements }),
+  });
+  const data2 = await res2.json();
+  if (!res2.ok) throw new Error(data2.detail || serverErr || "OSM error");
+  return data2;
+}
+
 // ================= EXTRACTION & CANCELLATION =================
+let lastExtractPayload = null;
+let lastExtractRetriedViaBrowser = false;
+
 function readPreFilters() {
   const confPct = parseInt(fMinConf.value, 10) || 0;
   return {
@@ -1579,6 +1817,9 @@ startBtn.addEventListener("click", async () => {
     const maxTilesVal = maxTilesInput.value.trim();
     payload.max_tiles = maxTilesVal ? parseInt(maxTilesVal, 10) : null;
   }
+
+  lastExtractPayload = payload;
+  lastExtractRetriedViaBrowser = false;
 
   startBtn.disabled = true;
   cancelBtn.classList.remove("hidden");
@@ -1626,12 +1867,15 @@ cancelBtn.addEventListener("click", async () => {
 
 function pollJob(jobId) {
   if (pollTimer) clearInterval(pollTimer);
+  let pollBusy = false;
 
   pollTimer = setInterval(async () => {
+    if (pollBusy) return;
+    pollBusy = true;
     try {
       const res = await fetch(`/api/jobs/${jobId}`);
       if (!res.ok) throw new Error("Job ended");
-      const job = await res.json();
+      let job = await res.json();
 
       statusPct.textContent = `${job.progress}%`;
       progressBar.style.width = `${job.progress}%`;
@@ -1642,6 +1886,70 @@ function pollJob(jobId) {
 
       if (["completed", "failed", "cancelled"].includes(job.status)) {
         clearInterval(pollTimer);
+        pollTimer = null;
+
+        // Automatic browser-assisted Overpass retry when 'Só OSM' fails on server IP
+        if (
+          job.status === "failed" &&
+          job.data_source === "osm" &&
+          !lastExtractRetriedViaBrowser &&
+          lastExtractPayload &&
+          (job.aoi_geojson || currentAoiGeojson) &&
+          /Overpass|OpenStreetMap/i.test(job.message || "")
+        ) {
+          lastExtractRetriedViaBrowser = true;
+          statusBadge.className = "badge running";
+          statusBadge.textContent = translateStatus("running");
+          logBox.innerHTML += `<div>[OSM] ${tr("osm_fetching_browser_msg")}</div>`;
+          logBox.scrollTop = logBox.scrollHeight;
+          try {
+            const elements = await fetchOverpassFromBrowser(
+              job.aoi_geojson || currentAoiGeojson
+            );
+            const retryRes = await fetch("/api/extract", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ ...lastExtractPayload, overpass_elements: elements }),
+            });
+            const retryData = await retryRes.json();
+            if (retryRes.ok && retryData.job_id) {
+              activeJobId = retryData.job_id;
+              pollBusy = false;
+              pollJob(activeJobId);
+              return;
+            }
+          } catch (fbErr) {
+            logBox.innerHTML += `<div>[AVISO] Browser OSM fallback: ${fbErr.message}</div>`;
+            logBox.scrollTop = logBox.scrollHeight;
+          }
+        }
+
+        // Automatic browser-assisted Overpass recovery when 'both' succeeded Maxar-only
+        if (
+          job.status === "completed" &&
+          job.result &&
+          job.result.osm_status === "failed" &&
+          (job.aoi_geojson || currentAoiGeojson)
+        ) {
+          logBox.innerHTML += `<div>[OSM] ${tr("osm_fetching_browser_msg")}</div>`;
+          logBox.scrollTop = logBox.scrollHeight;
+          try {
+            const upgraded = await fetchOsmWithBrowserFallback(
+              jobId,
+              job.aoi_geojson || currentAoiGeojson,
+              { skipServerTry: true }
+            );
+            if (upgraded && upgraded.result) {
+              job = upgraded;
+              logBox.innerHTML = (job.logs || []).map((l) => `<div>${l}</div>`).join("");
+              logBox.scrollTop = logBox.scrollHeight;
+            }
+          } catch (fbErr) {
+            logBox.innerHTML += `<div>[AVISO] Browser OSM fallback: ${fbErr.message}</div>`;
+            logBox.scrollTop = logBox.scrollHeight;
+          }
+        }
+
         activeJobId = null;
         cancelBtn.classList.add("hidden");
         updateStartButtonState();
@@ -1653,8 +1961,13 @@ function pollJob(jobId) {
           const bundleNote = r.bundle_layers
             ? tr("result_multilayer", { n: r.bundle_layers.length })
             : "";
+          const activeStats =
+            (r.sources_stats && (r.sources_stats.hybrid || r.sources_stats.osm || r.sources_stats.maxar)) ||
+            r;
+          const displayCount =
+            activeStats.feature_count != null ? activeStats.feature_count : r.feature_count;
           resultStats.textContent = tr("result_summary", {
-            count: r.feature_count.toLocaleString(),
+            count: displayCount.toLocaleString(),
             avail,
             crs: r.resolved_crs,
             bundle: bundleNote,
@@ -1667,9 +1980,12 @@ function pollJob(jobId) {
       }
     } catch {
       clearInterval(pollTimer);
+      pollTimer = null;
       activeJobId = null;
       cancelBtn.classList.add("hidden");
       updateStartButtonState();
+    } finally {
+      pollBusy = false;
     }
   }, 800);
 }
@@ -2033,17 +2349,19 @@ fetchOsmLaterBtn.addEventListener("click", async () => {
   osmFallbackMsg.textContent = tr("osm_fetching_msg");
 
   try {
-    const res = await fetch(`/api/jobs/${loadedJob.job_id}/fetch-osm`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+    const updatedJob = await fetchOsmWithBrowserFallback(
+      loadedJob.job_id,
+      loadedJob.aoi_geojson || currentAoiGeojson,
+      {
+        skipServerTry: false,
         hybrid_strategy: hybStrategy.value,
         overlap_threshold: (parseInt(hybOverlap.value, 10) || 25) / 100.0,
         prefer_subdivided: hybSubdivide.checked,
-      }),
-    });
-    const updatedJob = await res.json();
-    if (!res.ok) throw new Error(updatedJob.detail || "OSM error");
+      },
+      (msg) => {
+        osmFallbackMsg.textContent = msg;
+      }
+    );
 
     await openJobInWorkspace(updatedJob, true);
     loadHistory();
@@ -2128,8 +2446,27 @@ osmCompareBtn.addEventListener("click", async () => {
   osmStatusMsg.textContent = tr("osm_gap_crossing");
 
   try {
-    const res = await fetch(`/api/jobs/${loadedJob.job_id}/osm-compare`, { method: "POST" });
-    const data = await res.json();
+    let res = await fetch(`/api/jobs/${loadedJob.job_id}/osm-compare`, { method: "POST" });
+    let data = await res.json();
+    if (!res.ok && res.status === 502 && (loadedJob.aoi_geojson || currentAoiGeojson)) {
+      const upgraded = await fetchOsmWithBrowserFallback(
+        loadedJob.job_id,
+        loadedJob.aoi_geojson || currentAoiGeojson,
+        { skipServerTry: true },
+        (msg) => {
+          osmStatusMsg.textContent = msg;
+        }
+      );
+      if (upgraded) {
+        loadedJob = upgraded;
+        populateAnalysisPanel(upgraded);
+        await loadAllPreviewsForJob(upgraded, false);
+        loadHistory();
+      }
+      osmStatusMsg.textContent = tr("osm_gap_crossing");
+      res = await fetch(`/api/jobs/${loadedJob.job_id}/osm-compare`, { method: "POST" });
+      data = await res.json();
+    }
     if (!res.ok) throw new Error(data.detail || "OSM compare error");
 
     const s = data.summary;
