@@ -1,17 +1,17 @@
 """
-Core geospatial extraction & analysis pipeline for Microsoft GlobalMLBuildingFootprints.
+Core dual-source geospatial extraction, conflation & urban analysis pipeline
+for Microsoft GlobalMLBuildingFootprints (Maxar/Vexcel) + OpenStreetMap (Overpass).
 
-Phase 1 + Phase 2 capabilities:
-- Spatial AOI filtering & exact clipping (clip / intersects / centroid)
-- QuadKey tile geometry calculation, grid inspection & time estimation
-- Parallel tile downloads with persistent disk tile cache (.csv.gz) & cancellation
-- Geometry cleaning (make_valid, polygon extraction, exact deduplication)
-- Local UTM metric enrichment (area_m2, perimeter_m, centroid_lat, centroid_lon)
-- Attribute filters (area, confidence, height) before & after extraction
-- Metric statistics & area/height histograms
-- Multi-CRS export (EPSG:4326, EPSG:3763, EPSG:3857, utm_auto)
-- Modern GIS formats: GeoPackage, GeoJSON, Shapefile (.zip), GeoParquet, KML, CSV (WKT)
-- Master GeoParquet cache per job for instant post-extraction filtering & re-export
+v4.0 capabilities:
+- Dual-source non-destructive extraction: preserves full Maxar & full OSM masters
+- Intelligent configurable Hybrid conflation (osm_priority / maxar_priority, overlap threshold,
+  block-subdivision detection, mutual height & semantic tag inheritance)
+- OSM relation outer+inner ring support (courtyards/holes) + semantic tags (building, levels, height, name)
+- Graceful OSM fallback: if Overpass fails or area is too large, Maxar extraction still succeeds
+  and OSM can be fetched later from the Analysis tab
+- Per-source metric stats, side-by-side comparison, & preliminary urban density analysis (using real OSM levels)
+- Multi-layer GeoPackage (.gpkg) bundle export (maxar_footprints, osm_buildings, hybrid_merged,
+  urban_density_grid, aoi_boundary) alongside single-layer exports across 6 formats & 4 CRSs
 """
 
 from __future__ import annotations
@@ -33,9 +33,9 @@ import geopandas as gpd
 import pandas as pd
 import requests
 from shapely import make_valid
-from shapely.geometry import Polygon, box, mapping, shape
+from shapely.geometry import LineString, Polygon, box, mapping, shape
 from shapely.geometry.base import BaseGeometry
-from shapely.ops import unary_union
+from shapely.ops import polygonize, unary_union
 from shapely.prepared import prep
 from shapely.strtree import STRtree
 
@@ -49,16 +49,30 @@ DATASET_LINKS_URL = (
     "https://minedbuildings.z5.web.core.windows.net/global-buildings/dataset-links.csv"
 )
 
+OVERPASS_ENDPOINTS = [
+    "https://overpass-api.de/api/interpreter",
+    "https://lz4.overpass-api.de/api/interpreter",
+    "https://z.overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+    "https://overpass.private.coffee/api/interpreter",
+]
+
 OutputFormat = Literal["geojson", "gpkg", "shp", "parquet", "kml", "csv"]
 ClipMode = Literal["clip", "intersects", "centroid"]
 TargetCRS = Literal["EPSG:4326", "EPSG:3763", "EPSG:3857", "utm_auto"]
+DataSourceMode = Literal["maxar", "osm", "both"]
+SourceView = Literal["maxar", "osm", "hybrid"]
+ExportSource = Literal["maxar", "osm", "hybrid", "all_layers"]
+HybridStrategy = Literal["osm_priority", "maxar_priority"]
 
 PREVIEW_LIMIT = 50000
+MAX_OSM_BBOX_DEG = 0.25
 
 _links_cache: pd.DataFrame | None = None
 _links_lock = threading.Lock()
 
 _SIZE_RE = re.compile(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*([KMGT]?B)\s*$", re.IGNORECASE)
+_NUM_RE = re.compile(r"[-+]?\d+(?:[.,]\d+)?")
 _SIZE_MULTIPLIERS = {
     "B": 1,
     "KB": 1024,
@@ -82,6 +96,25 @@ def parse_size_to_bytes(size_str: Any) -> int:
     value = float(match.group(1))
     unit = match.group(2).upper()
     return int(value * _SIZE_MULTIPLIERS.get(unit, 1))
+
+
+def _parse_numeric_tag(val: Any, default: float = -1.0) -> float:
+    """Parse OSM numeric tags like '12 m', '3.5', '2;3', '12,5m' into float."""
+    if val is None:
+        return default
+    if isinstance(val, (int, float)):
+        return float(val) if math.isfinite(val) else default
+    s = str(val).strip()
+    if not s:
+        return default
+    match = _NUM_RE.search(s)
+    if not match:
+        return default
+    try:
+        num = float(match.group(0).replace(",", "."))
+        return num if num > 0 else default
+    except ValueError:
+        return default
 
 
 def quadkey_to_bbox(quadkey: str) -> tuple[float, float, float, float]:
@@ -110,7 +143,6 @@ def quadkey_to_bbox(quadkey: str) -> tuple[float, float, float, float]:
 
 
 def tile_cache_path(quadkey: str, url: str) -> Path:
-    """Return a deterministic cache file path for a given tile QuadKey and URL."""
     url_hash = hashlib.md5(url.encode("utf-8")).hexdigest()[:8]
     return CACHE_DIR / f"{quadkey}_{url_hash}.csv.gz"
 
@@ -121,7 +153,6 @@ def is_tile_cached(quadkey: str, url: str) -> bool:
 
 
 def get_cache_stats() -> dict[str, int]:
-    """Return the number of cached tile files and their total size in bytes."""
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     files = [p for p in CACHE_DIR.glob("*.csv.gz") if p.is_file()]
     total_bytes = sum(p.stat().st_size for p in files)
@@ -129,7 +160,6 @@ def get_cache_stats() -> dict[str, int]:
 
 
 def clear_tile_cache() -> dict[str, int]:
-    """Delete all cached tile files from disk."""
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     deleted = 0
     freed_bytes = 0
@@ -144,7 +174,6 @@ def clear_tile_cache() -> dict[str, int]:
 
 
 def get_dataset_links(force_refresh: bool = False) -> pd.DataFrame:
-    """Fetch and cache the Microsoft GlobalMLBuildingFootprints dataset links CSV."""
     global _links_cache
     with _links_lock:
         if _links_cache is None or force_refresh:
@@ -161,7 +190,6 @@ def get_dataset_links(force_refresh: bool = False) -> pd.DataFrame:
 
 
 def list_available_countries() -> list[dict[str, Any]]:
-    """Return a sorted list of available countries/locations with tile counts and total sizes."""
     df = get_dataset_links()
     grouped = (
         df.groupby("Location", as_index=False)
@@ -173,7 +201,6 @@ def list_available_countries() -> list[dict[str, Any]]:
 
 
 def parse_aoi_geometry(aoi_geojson: dict[str, Any]) -> BaseGeometry:
-    """Parse a GeoJSON Geometry, Feature, or FeatureCollection into a valid Shapely geometry."""
     gtype = aoi_geojson.get("type")
     if gtype == "FeatureCollection":
         geoms = [
@@ -199,23 +226,17 @@ def parse_aoi_geometry(aoi_geojson: dict[str, Any]) -> BaseGeometry:
 
 
 def parse_uploaded_aoi(file_bytes: bytes, filename: str) -> dict[str, Any]:
-    """Read an uploaded GIS boundary file (.geojson, .json, .gpkg, .kml, .zip) into EPSG:4326 GeoJSON."""
     suffix = Path(filename).suffix.lower() or ".geojson"
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp_path = Path(tmpdir) / f"upload{suffix}"
         tmp_path.write_bytes(file_bytes)
 
         read_target = f"zip://{tmp_path}" if suffix == ".zip" else str(tmp_path)
-
         gdf = gpd.read_file(read_target)
         if gdf.empty:
             raise ValueError("Uploaded file contains no features.")
 
-        if gdf.crs is not None:
-            gdf = gdf.to_crs("EPSG:4326")
-        else:
-            gdf = gdf.set_crs("EPSG:4326")
-
+        gdf = gdf.to_crs("EPSG:4326") if gdf.crs is not None else gdf.set_crs("EPSG:4326")
         poly_gdf = gdf[gdf.geometry.notnull() & ~gdf.geometry.is_empty]
         poly_gdf = poly_gdf[
             poly_gdf.geometry.geom_type.isin(["Polygon", "MultiPolygon"])
@@ -241,7 +262,6 @@ def find_matching_links(
     country: str | None = None,
     aoi_geojson: dict[str, Any] | None = None,
 ) -> pd.DataFrame:
-    """Return dataset_links rows matching either an AOI geometry or a country name."""
     df = get_dataset_links()
 
     if aoi_geojson is not None:
@@ -277,7 +297,6 @@ def get_quadkeys_geojson(
     country: str | None = None,
     aoi_geojson: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Return a GeoJSON FeatureCollection of matching QuadKey tiles plus download/time estimates."""
     matched = find_matching_links(country=country, aoi_geojson=aoi_geojson)
 
     features: list[dict[str, Any]] = []
@@ -310,10 +329,17 @@ def get_quadkeys_geojson(
             }
         )
 
-    # Rough heuristic: ~4 MB/s remote download + ~12 MB/s local gzip parse
     download_sec = remote_size_bytes / (4 * 1024 * 1024)
     parse_sec = total_size_bytes / (12 * 1024 * 1024)
     estimated_seconds = max(1, int(round(download_sec + parse_sec))) if features else 0
+
+    osm_eligible = False
+    if aoi_geojson is not None:
+        try:
+            b = parse_aoi_geometry(aoi_geojson).bounds
+            osm_eligible = (b[2] - b[0]) <= MAX_OSM_BBOX_DEG and (b[3] - b[1]) <= MAX_OSM_BBOX_DEG
+        except Exception:
+            osm_eligible = False
 
     return {
         "type": "FeatureCollection",
@@ -324,6 +350,7 @@ def get_quadkeys_geojson(
             "remote_size_bytes": remote_size_bytes,
             "cached_count": cached_count,
             "estimated_seconds": estimated_seconds,
+            "osm_eligible": osm_eligible,
         },
     }
 
@@ -339,7 +366,6 @@ def _download_tile(
     use_cache: bool,
     cancel_event: threading.Event | None,
 ) -> tuple[Path, bool]:
-    """Download a .csv.gz tile (or reuse cached copy), checking for cancellation."""
     _check_cancelled(cancel_event)
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     target = tile_cache_path(quadkey, url)
@@ -363,8 +389,7 @@ def _download_tile(
         raise
 
 
-def _extract_polygon_only(geom: BaseGeometry) -> BaseGeometry | None:
-    """Keep only polygonal parts after validity fixes or clip intersections."""
+def _extract_polygon_only(geom: BaseGeometry | None) -> BaseGeometry | None:
     if geom is None or geom.is_empty:
         return None
     if geom.geom_type in ("Polygon", "MultiPolygon"):
@@ -381,6 +406,71 @@ def _extract_polygon_only(geom: BaseGeometry) -> BaseGeometry | None:
     return None
 
 
+def _clip_single_geometry(
+    geom: BaseGeometry,
+    aoi_geom: BaseGeometry | None,
+    prepared_aoi: Any | None,
+    clip_mode: ClipMode,
+) -> BaseGeometry | None:
+    if aoi_geom is None or prepared_aoi is None:
+        return geom
+    if clip_mode == "centroid":
+        return geom if prepared_aoi.contains(geom.centroid) else None
+    if clip_mode == "intersects":
+        return geom if prepared_aoi.intersects(geom) else None
+    # clip
+    if not prepared_aoi.intersects(geom):
+        return None
+    if prepared_aoi.contains(geom):
+        return geom
+    return _extract_polygon_only(geom.intersection(aoi_geom))
+
+
+def _normalize_schema(gdf: gpd.GeoDataFrame, default_source: str = "maxar") -> gpd.GeoDataFrame:
+    """Ensure unified columns across Maxar, OSM, and Hybrid GeoDataFrames (and legacy v2/v3 jobs)."""
+    df = gdf.copy()
+    defaults: dict[str, Any] = {
+        "source": default_source,
+        "height": -1.0,
+        "levels": -1.0,
+        "confidence": -1.0,
+        "building_type": "",
+        "name": "",
+        "osm_id": "",
+        "quadkey": "",
+        "location": "",
+    }
+    for col, val in defaults.items():
+        if col not in df.columns:
+            df[col] = val
+
+    df["source"] = df["source"].fillna(default_source).astype(str)
+    df["height"] = pd.to_numeric(df["height"], errors="coerce").fillna(-1.0).astype(float)
+    df["levels"] = pd.to_numeric(df["levels"], errors="coerce").fillna(-1.0).astype(float)
+    df["confidence"] = pd.to_numeric(df["confidence"], errors="coerce").fillna(-1.0).astype(float)
+    for scol in ("building_type", "name", "osm_id", "quadkey", "location"):
+        df[scol] = df[scol].fillna("").astype(str)
+    return df
+
+
+def _empty_unified_gdf() -> gpd.GeoDataFrame:
+    return gpd.GeoDataFrame(
+        {
+            "source": pd.Series(dtype="object"),
+            "height": pd.Series(dtype="float64"),
+            "levels": pd.Series(dtype="float64"),
+            "confidence": pd.Series(dtype="float64"),
+            "building_type": pd.Series(dtype="object"),
+            "name": pd.Series(dtype="object"),
+            "osm_id": pd.Series(dtype="object"),
+            "quadkey": pd.Series(dtype="object"),
+            "location": pd.Series(dtype="object"),
+        },
+        geometry=gpd.GeoSeries([], crs="EPSG:4326"),
+        crs="EPSG:4326",
+    )
+
+
 def _read_tile_features(
     tile_file: Path,
     quadkey: str,
@@ -390,7 +480,6 @@ def _read_tile_features(
     clip_mode: ClipMode,
     cancel_event: threading.Event | None,
 ) -> list[dict[str, Any]]:
-    """Parse a gzipped GeoJSONL tile file, applying spatial AOI filtering/clipping on the fly."""
     records: list[dict[str, Any]] = []
 
     with gzip.open(tile_file, "rt", encoding="utf-8") as fh:
@@ -411,28 +500,21 @@ def _read_tile_features(
             if geom.is_empty:
                 continue
 
-            if aoi_geom is not None and prepared_aoi is not None:
-                if clip_mode == "centroid":
-                    if not prepared_aoi.contains(geom.centroid):
-                        continue
-                elif clip_mode == "intersects":
-                    if not prepared_aoi.intersects(geom):
-                        continue
-                elif clip_mode == "clip":
-                    if not prepared_aoi.intersects(geom):
-                        continue
-                    if not prepared_aoi.contains(geom):
-                        clipped = _extract_polygon_only(geom.intersection(aoi_geom))
-                        if clipped is None:
-                            continue
-                        geom = clipped
+            clipped = _clip_single_geometry(geom, aoi_geom, prepared_aoi, clip_mode)
+            if clipped is None:
+                continue
 
             props = feat.get("properties") or {}
             records.append(
                 {
-                    "geometry": geom,
+                    "geometry": clipped,
+                    "source": "maxar",
                     "height": float(props.get("height", -1.0)),
+                    "levels": -1.0,
                     "confidence": float(props.get("confidence", -1.0)),
+                    "building_type": "",
+                    "name": "",
+                    "osm_id": "",
                     "quadkey": quadkey,
                     "location": location,
                 }
@@ -441,10 +523,159 @@ def _read_tile_features(
     return records
 
 
+def _rings_from_member_geoms(member_geoms: list[list[dict[str, float]]]) -> list[Polygon]:
+    """Assemble closed Polygons from OSM relation ways (supporting multi-way open rings)."""
+    polys: list[Polygon] = []
+    open_lines: list[LineString] = []
+    for geom_pts in member_geoms:
+        if len(geom_pts) < 2:
+            continue
+        coords = [(p["lon"], p["lat"]) for p in geom_pts]
+        if len(coords) >= 4 and coords[0] == coords[-1]:
+            try:
+                p = Polygon(coords)
+                if not p.is_valid:
+                    p = make_valid(p)
+                p = _extract_polygon_only(p)
+                if p is not None:
+                    polys.append(p)
+            except Exception:
+                continue
+        else:
+            open_lines.append(LineString(coords))
+
+    if open_lines:
+        for p in polygonize(open_lines):
+            if not p.is_valid:
+                p = make_valid(p)
+            p = _extract_polygon_only(p)
+            if p is not None:
+                polys.append(p)
+
+    return polys
+
+
+def _fetch_osm_building_records(
+    bbox: tuple[float, float, float, float],
+    aoi_geom: BaseGeometry | None = None,
+    prepared_aoi: Any | None = None,
+    clip_mode: ClipMode = "clip",
+) -> list[dict[str, Any]]:
+    """
+    Query Overpass API for OSM buildings (ways & multipolygon relations with outer+inner rings),
+    extract semantic tags (building, building:levels, height, name), and clip to AOI.
+    """
+    min_lon, min_lat, max_lon, max_lat = bbox
+    query = (
+        f"[out:json][timeout:30];"
+        f"("
+        f'way["building"]({min_lat:.6f},{min_lon:.6f},{max_lat:.6f},{max_lon:.6f});'
+        f'relation["building"]({min_lat:.6f},{min_lon:.6f},{max_lat:.6f},{max_lon:.6f});'
+        f");"
+        f"out tags geom;"
+    )
+
+    last_err: Exception | None = None
+    data = None
+    for endpoint in OVERPASS_ENDPOINTS:
+        try:
+            resp = requests.post(
+                endpoint,
+                data={"data": query},
+                headers={
+                    "User-Agent": "MaxarFootprintsExtraction/4.0 (https://github.com/edgarfigueira/MaxarFootprintsExtraction)",
+                    "Accept": "application/json",
+                },
+                timeout=35,
+            )
+            resp.raise_for_status()
+            parsed = resp.json()
+            if isinstance(parsed, dict) and "elements" in parsed:
+                data = parsed
+                break
+        except Exception as exc:
+            last_err = exc
+            continue
+
+    if data is None:
+        raise RuntimeError(f"Overpass API unreachable: {last_err}")
+
+    records: list[dict[str, Any]] = []
+    for elem in data.get("elements", []):
+        etype = elem.get("type")
+        eid = elem.get("id", "")
+        tags = elem.get("tags") or {}
+        poly: BaseGeometry | None = None
+
+        if etype == "way":
+            geom_pts = elem.get("geometry") or []
+            if len(geom_pts) >= 4:
+                coords = [(p["lon"], p["lat"]) for p in geom_pts]
+                if coords[0] != coords[-1]:
+                    coords.append(coords[0])
+                try:
+                    raw_poly = Polygon(coords)
+                    if not raw_poly.is_valid:
+                        raw_poly = make_valid(raw_poly)
+                    poly = _extract_polygon_only(raw_poly)
+                except Exception:
+                    poly = None
+        elif etype == "relation":
+            outer_ways = [
+                m["geometry"]
+                for m in elem.get("members", [])
+                if m.get("role", "outer") != "inner" and m.get("geometry")
+            ]
+            inner_ways = [
+                m["geometry"]
+                for m in elem.get("members", [])
+                if m.get("role") == "inner" and m.get("geometry")
+            ]
+            outer_polys = _rings_from_member_geoms(outer_ways)
+            if outer_polys:
+                geom_union = unary_union(outer_polys)
+                if inner_ways:
+                    inner_polys = _rings_from_member_geoms(inner_ways)
+                    if inner_polys:
+                        try:
+                            geom_union = geom_union.difference(unary_union(inner_polys))
+                        except Exception:
+                            pass
+                poly = _extract_polygon_only(geom_union)
+
+        if poly is None or poly.is_empty:
+            continue
+
+        clipped = _clip_single_geometry(poly, aoi_geom, prepared_aoi, clip_mode)
+        if clipped is None or clipped.is_empty:
+            continue
+
+        b_type = str(tags.get("building") or "yes")
+        levels_val = _parse_numeric_tag(tags.get("building:levels"), default=-1.0)
+        height_val = _parse_numeric_tag(tags.get("height"), default=-1.0)
+        name_val = str(tags.get("name") or "")
+
+        records.append(
+            {
+                "geometry": clipped,
+                "source": "osm",
+                "height": height_val,
+                "levels": levels_val,
+                "confidence": 1.0,
+                "building_type": b_type,
+                "name": name_val,
+                "osm_id": f"{etype}/{eid}",
+                "quadkey": "",
+                "location": "OSM",
+            }
+        )
+
+    return records
+
+
 def _estimate_local_utm_crs(
     gdf: gpd.GeoDataFrame, aoi_geom: BaseGeometry | None = None
 ) -> str:
-    """Estimate the best local UTM EPSG code for accurate metric area/perimeter calculation."""
     try:
         if not gdf.empty:
             utm = gdf.estimate_utm_crs()
@@ -461,7 +692,6 @@ def _estimate_local_utm_crs(
 
 
 def clean_geodataframe(gdf: gpd.GeoDataFrame) -> tuple[gpd.GeoDataFrame, int]:
-    """Repair invalid geometries, keep only polygons, and drop exact WKB duplicates."""
     if gdf.empty:
         return gdf, 0
 
@@ -479,7 +709,6 @@ def clean_geodataframe(gdf: gpd.GeoDataFrame) -> tuple[gpd.GeoDataFrame, int]:
     cleaned["geometry"] = fixed_geoms
     cleaned = cleaned[cleaned.geometry.notnull() & ~cleaned.geometry.is_empty].copy()
 
-    # Exact duplicate removal using WKB
     wkb_series = cleaned.geometry.to_wkb()
     cleaned = cleaned[~wkb_series.duplicated(keep="first")].reset_index(drop=True)
     removed = before - len(cleaned)
@@ -487,17 +716,15 @@ def clean_geodataframe(gdf: gpd.GeoDataFrame) -> tuple[gpd.GeoDataFrame, int]:
 
 
 def enrich_with_metrics(
-    gdf: gpd.GeoDataFrame, aoi_geom: BaseGeometry | None = None
+    gdf: gpd.GeoDataFrame,
+    aoi_geom: BaseGeometry | None = None,
+    utm_crs: str | None = None,
 ) -> tuple[gpd.GeoDataFrame, str, float | None]:
-    """
-    Calculate accurate metric attributes (area_m2, perimeter_m) in local UTM CRS
-    plus WGS84 centroid coordinates (centroid_lat, centroid_lon).
-    """
-    utm_crs = _estimate_local_utm_crs(gdf, aoi_geom)
+    resolved_utm = utm_crs or _estimate_local_utm_crs(gdf, aoi_geom)
 
     aoi_area_m2: float | None = None
     if aoi_geom is not None and not aoi_geom.is_empty:
-        aoi_proj = gpd.GeoSeries([aoi_geom], crs="EPSG:4326").to_crs(utm_crs)
+        aoi_proj = gpd.GeoSeries([aoi_geom], crs="EPSG:4326").to_crs(resolved_utm)
         aoi_area_m2 = round(float(aoi_proj.area.iloc[0]), 2)
 
     if gdf.empty:
@@ -506,11 +733,11 @@ def enrich_with_metrics(
         empty["perimeter_m"] = pd.Series(dtype="float64")
         empty["centroid_lat"] = pd.Series(dtype="float64")
         empty["centroid_lon"] = pd.Series(dtype="float64")
-        return empty, utm_crs, aoi_area_m2
+        return empty, resolved_utm, aoi_area_m2
 
-    projected = gdf.to_crs(utm_crs)
+    projected = gdf.to_crs(resolved_utm)
     centroids_proj = projected.geometry.centroid
-    centroids_wgs84 = gpd.GeoSeries(centroids_proj, crs=utm_crs).to_crs("EPSG:4326")
+    centroids_wgs84 = gpd.GeoSeries(centroids_proj, crs=resolved_utm).to_crs("EPSG:4326")
 
     enriched = gdf.copy()
     enriched["area_m2"] = projected.geometry.area.round(2)
@@ -518,13 +745,233 @@ def enrich_with_metrics(
     enriched["centroid_lat"] = centroids_wgs84.y.round(6)
     enriched["centroid_lon"] = centroids_wgs84.x.round(6)
 
-    return enriched, utm_crs, aoi_area_m2
+    return enriched, resolved_utm, aoi_area_m2
+
+
+def build_hybrid_gdf(
+    maxar_gdf: gpd.GeoDataFrame | None,
+    osm_gdf: gpd.GeoDataFrame | None,
+    utm_crs: str,
+    strategy: HybridStrategy = "osm_priority",
+    overlap_threshold: float = 0.25,
+    prefer_subdivided: bool = True,
+) -> tuple[gpd.GeoDataFrame, dict[str, Any]]:
+    """
+    Intelligently conflate Maxar & OSM building layers in metric UTM projection.
+    Preserves provenance ('source') and enriches missing heights / semantic tags across layers.
+    """
+    has_maxar = maxar_gdf is not None and not maxar_gdf.empty
+    has_osm = osm_gdf is not None and not osm_gdf.empty
+
+    if not has_maxar and not has_osm:
+        return _empty_unified_gdf(), {
+            "strategy": strategy,
+            "overlap_threshold": overlap_threshold,
+            "prefer_subdivided": prefer_subdivided,
+            "maxar_input": 0,
+            "osm_input": 0,
+            "hybrid_total": 0,
+            "from_osm": 0,
+            "from_maxar": 0,
+            "heights_inherited": 0,
+            "tags_inherited": 0,
+            "blocks_subdivided": 0,
+        }
+
+    if not has_osm:
+        m = _normalize_schema(maxar_gdf, "maxar")  # type: ignore[arg-type]
+        return m, {
+            "strategy": strategy,
+            "overlap_threshold": overlap_threshold,
+            "prefer_subdivided": prefer_subdivided,
+            "maxar_input": len(m),
+            "osm_input": 0,
+            "hybrid_total": len(m),
+            "from_osm": 0,
+            "from_maxar": len(m),
+            "heights_inherited": 0,
+            "tags_inherited": 0,
+            "blocks_subdivided": 0,
+        }
+
+    if not has_maxar:
+        o = _normalize_schema(osm_gdf, "osm")  # type: ignore[arg-type]
+        return o, {
+            "strategy": strategy,
+            "overlap_threshold": overlap_threshold,
+            "prefer_subdivided": prefer_subdivided,
+            "maxar_input": 0,
+            "osm_input": len(o),
+            "hybrid_total": len(o),
+            "from_osm": len(o),
+            "from_maxar": 0,
+            "heights_inherited": 0,
+            "tags_inherited": 0,
+            "blocks_subdivided": 0,
+        }
+
+    m_df = _normalize_schema(maxar_gdf, "maxar").reset_index(drop=True)  # type: ignore[arg-type]
+    o_df = _normalize_schema(osm_gdf, "osm").reset_index(drop=True)  # type: ignore[arg-type]
+
+    m_utm_geoms = list(m_df.to_crs(utm_crs).geometry)
+    o_utm_geoms = list(o_df.to_crs(utm_crs).geometry)
+
+    m_tree = STRtree(m_utm_geoms)
+    o_tree = STRtree(o_utm_geoms)
+
+    heights_inherited = 0
+    tags_inherited = 0
+    blocks_subdivided = 0
+    out_rows: list[dict[str, Any]] = []
+
+    if strategy == "osm_priority":
+        subdivided_osm_idxs: set[int] = set()
+        forced_maxar_idxs: set[int] = set()
+        maxar_parent_osm: dict[int, int] = {}
+
+        # Optional block anomaly detector: if 1 OSM polygon covers >=3 distinct Maxar buildings
+        if prefer_subdivided:
+            for oi, o_geom in enumerate(o_utm_geoms):
+                cand_m = m_tree.query(o_geom, predicate="intersects")
+                if len(cand_m) < 3:
+                    continue
+                contained_m = []
+                for mi in cand_m:
+                    mg = m_utm_geoms[mi]
+                    m_area = mg.area
+                    if m_area <= 0:
+                        continue
+                    inter_a = o_geom.intersection(mg).area
+                    if (inter_a / m_area) >= 0.55:
+                        contained_m.append(int(mi))
+                if len(contained_m) >= 3:
+                    subdivided_osm_idxs.add(oi)
+                    blocks_subdivided += 1
+                    for mi in contained_m:
+                        forced_maxar_idxs.add(mi)
+                        maxar_parent_osm[mi] = oi
+
+        # 1. Keep non-subdivided OSM buildings, enriching missing heights from Maxar
+        for oi in range(len(o_df)):
+            if oi in subdivided_osm_idxs:
+                continue
+            row = o_df.iloc[oi].to_dict()
+            o_geom = o_utm_geoms[oi]
+
+            if row["height"] <= 0 and row["levels"] <= 0:
+                cand_m = m_tree.query(o_geom, predicate="intersects")
+                weighted_h = 0.0
+                weight_sum = 0.0
+                for mi in cand_m:
+                    mh = float(m_df.at[mi, "height"])
+                    if mh <= 0:
+                        continue
+                    ov = o_geom.intersection(m_utm_geoms[mi]).area
+                    if ov > 0:
+                        weighted_h += mh * ov
+                        weight_sum += ov
+                if weight_sum > 0:
+                    row["height"] = round(weighted_h / weight_sum, 2)
+                    heights_inherited += 1
+            out_rows.append(row)
+
+        # 2. Add forced subdivided Maxar buildings + gap-fill Maxar buildings
+        for mi in range(len(m_df)):
+            m_geom = m_utm_geoms[mi]
+            m_area = max(1e-6, m_geom.area)
+
+            if mi in forced_maxar_idxs:
+                row = m_df.iloc[mi].to_dict()
+                parent_oi = maxar_parent_osm.get(mi)
+                if parent_oi is not None:
+                    if not row["building_type"]:
+                        row["building_type"] = str(o_df.at[parent_oi, "building_type"])
+                    if row["levels"] <= 0 and float(o_df.at[parent_oi, "levels"]) > 0:
+                        row["levels"] = float(o_df.at[parent_oi, "levels"])
+                    if not row["osm_id"]:
+                        row["osm_id"] = str(o_df.at[parent_oi, "osm_id"])
+                    tags_inherited += 1
+                out_rows.append(row)
+                continue
+
+            cand_o = o_tree.query(m_geom, predicate="intersects")
+            active_o = [o_utm_geoms[oi] for oi in cand_o if oi not in subdivided_osm_idxs]
+            if active_o:
+                covered = m_geom.intersection(unary_union(active_o)).area / m_area
+                if covered >= overlap_threshold:
+                    continue
+
+            out_rows.append(m_df.iloc[mi].to_dict())
+
+    else:
+        # maxar_priority: keep all Maxar, enrich from OSM, add OSM gap-fills
+        for mi in range(len(m_df)):
+            row = m_df.iloc[mi].to_dict()
+            m_geom = m_utm_geoms[mi]
+            cand_o = o_tree.query(m_geom, predicate="intersects")
+            best_oi = None
+            best_area = 0.0
+            for oi in cand_o:
+                ov = m_geom.intersection(o_utm_geoms[oi]).area
+                if ov > best_area:
+                    best_area = ov
+                    best_oi = int(oi)
+            if best_oi is not None and (best_area / max(1e-6, m_geom.area)) >= overlap_threshold:
+                o_row = o_df.iloc[best_oi]
+                if o_row["building_type"]:
+                    row["building_type"] = str(o_row["building_type"])
+                if o_row["name"]:
+                    row["name"] = str(o_row["name"])
+                if o_row["osm_id"]:
+                    row["osm_id"] = str(o_row["osm_id"])
+                if float(o_row["levels"]) > 0:
+                    row["levels"] = float(o_row["levels"])
+                if row["height"] <= 0 and float(o_row["height"]) > 0:
+                    row["height"] = float(o_row["height"])
+                    heights_inherited += 1
+                tags_inherited += 1
+            out_rows.append(row)
+
+        # Add OSM buildings that don't overlap Maxar
+        for oi in range(len(o_df)):
+            o_geom = o_utm_geoms[oi]
+            o_area = max(1e-6, o_geom.area)
+            cand_m = m_tree.query(o_geom, predicate="intersects")
+            if len(cand_m) > 0:
+                covered = o_geom.intersection(unary_union([m_utm_geoms[mi] for mi in cand_m])).area / o_area
+                if covered >= overlap_threshold:
+                    continue
+            out_rows.append(o_df.iloc[oi].to_dict())
+
+    hybrid_gdf = (
+        gpd.GeoDataFrame(out_rows, geometry="geometry", crs="EPSG:4326")
+        if out_rows
+        else _empty_unified_gdf()
+    )
+    hybrid_gdf = _normalize_schema(hybrid_gdf, "maxar")
+
+    from_osm = int((hybrid_gdf["source"] == "osm").sum()) if not hybrid_gdf.empty else 0
+    from_maxar = int((hybrid_gdf["source"] == "maxar").sum()) if not hybrid_gdf.empty else 0
+
+    meta = {
+        "strategy": strategy,
+        "overlap_threshold": float(overlap_threshold),
+        "prefer_subdivided": bool(prefer_subdivided),
+        "maxar_input": int(len(m_df)),
+        "osm_input": int(len(o_df)),
+        "hybrid_total": int(len(hybrid_gdf)),
+        "from_osm": from_osm,
+        "from_maxar": from_maxar,
+        "heights_inherited": heights_inherited,
+        "tags_inherited": tags_inherited,
+        "blocks_subdivided": blocks_subdivided,
+    }
+    return hybrid_gdf, meta
 
 
 def apply_attribute_filters(
     gdf: gpd.GeoDataFrame, filters: dict[str, Any] | None
 ) -> gpd.GeoDataFrame:
-    """Filter GeoDataFrame by area_m2, confidence, and height."""
     if gdf.empty or not filters:
         return gdf
 
@@ -585,7 +1032,6 @@ def compute_metric_stats(
     utm_crs: str,
     aoi_area_m2: float | None = None,
 ) -> dict[str, Any]:
-    """Compute metric summary statistics and area/height histograms."""
     count = int(len(gdf))
 
     area_bins = [
@@ -620,6 +1066,7 @@ def compute_metric_stats(
             "building_coverage_pct": 0.0 if aoi_area_m2 else None,
             "height_available_count": 0,
             "height_available_pct": 0.0,
+            "levels_available_count": 0,
             "mean_height_m": None,
             "max_height_m": None,
             "confidence_available_count": 0,
@@ -631,6 +1078,7 @@ def compute_metric_stats(
     areas = gdf["area_m2"]
     total_area_m2 = round(float(areas.sum()), 2)
     valid_heights = gdf.loc[gdf["height"] > 0, "height"]
+    valid_levels = gdf.loc[gdf["levels"] > 0, "levels"] if "levels" in gdf.columns else pd.Series([], dtype="float64")
     valid_confs = gdf.loc[gdf["confidence"] >= 0, "confidence"]
 
     coverage_pct = None
@@ -652,39 +1100,53 @@ def compute_metric_stats(
         "building_coverage_pct": coverage_pct,
         "height_available_count": int(len(valid_heights)),
         "height_available_pct": round((len(valid_heights) / count) * 100.0, 1),
-        "mean_height_m": round(float(valid_heights.mean()), 2)
-        if len(valid_heights) > 0
-        else None,
-        "max_height_m": round(float(valid_heights.max()), 2)
-        if len(valid_heights) > 0
-        else None,
+        "levels_available_count": int(len(valid_levels)),
+        "mean_height_m": round(float(valid_heights.mean()), 2) if len(valid_heights) > 0 else None,
+        "max_height_m": round(float(valid_heights.max()), 2) if len(valid_heights) > 0 else None,
         "confidence_available_count": int(len(valid_confs)),
-        "mean_confidence": round(float(valid_confs.mean()), 4)
-        if len(valid_confs) > 0
-        else None,
+        "mean_confidence": round(float(valid_confs.mean()), 4) if len(valid_confs) > 0 else None,
         "area_histogram": _build_histogram(areas, area_bins),
         "height_histogram": _build_histogram(valid_heights, height_bins),
     }
 
 
-def export_geodataframe(
+def _master_path_for(output_dir: Path, source: SourceView) -> Path:
+    merged_dir = output_dir / "merged"
+    specific = merged_dir / f"{source}_master.parquet"
+    if specific.exists():
+        return specific
+    # Backward compatibility for v2/v3 jobs
+    legacy = merged_dir / "master.parquet"
+    if source == "maxar" and legacy.exists():
+        return legacy
+    return specific
+
+
+def _load_master(output_dir: Path, source: SourceView) -> gpd.GeoDataFrame | None:
+    p = _master_path_for(output_dir, source)
+    if not p.exists():
+        return None
+    gdf = gpd.read_parquet(p)
+    default_src = "osm" if source == "osm" else "maxar"
+    return _normalize_schema(gdf, default_source=default_src)
+
+
+def write_preview_geojson(
+    gdf_wgs84: gpd.GeoDataFrame, output_dir: Path, filename: str = "preview.geojson"
+) -> tuple[Path, int, bool]:
+    merged_dir = output_dir / "merged"
+    merged_dir.mkdir(parents=True, exist_ok=True)
+    preview_path = merged_dir / filename
+    preview_gdf = gdf_wgs84.head(PREVIEW_LIMIT)
+    preview_gdf.to_file(preview_path, driver="GeoJSON")
+    return preview_path, int(len(preview_gdf)), len(gdf_wgs84) > PREVIEW_LIMIT
+
+
+def _prepare_export_gdf(
     gdf_wgs84: gpd.GeoDataFrame,
-    output_dir: Path,
-    safe_name: str,
-    output_format: OutputFormat,
-    target_crs: TargetCRS,
-    utm_crs: str,
-    add_metrics: bool = True,
-) -> tuple[Path, str]:
-    """Reproject and export a WGS84 GeoDataFrame into the chosen GIS format and CRS."""
-    export_dir = output_dir / "exports"
-    export_dir.mkdir(parents=True, exist_ok=True)
-
-    resolved_crs = utm_crs if target_crs == "utm_auto" else target_crs
-    if output_format == "kml":
-        # KML specification strictly requires WGS84 (EPSG:4326)
-        resolved_crs = "EPSG:4326"
-
+    resolved_crs: str,
+    add_metrics: bool,
+) -> gpd.GeoDataFrame:
     export_gdf = gdf_wgs84.copy()
     if not add_metrics:
         drop_cols = [
@@ -698,42 +1160,63 @@ def export_geodataframe(
         export_gdf = export_gdf.to_crs(resolved_crs)
     elif resolved_crs != "EPSG:4326":
         export_gdf = export_gdf.set_crs(resolved_crs, allow_override=True)
+    return export_gdf
 
+
+def export_geodataframe(
+    gdf_wgs84: gpd.GeoDataFrame,
+    output_dir: Path,
+    safe_name: str,
+    output_format: OutputFormat,
+    target_crs: TargetCRS,
+    utm_crs: str,
+    add_metrics: bool = True,
+    source_tag: str = "",
+) -> tuple[Path, str]:
+    export_dir = output_dir / "exports"
+    export_dir.mkdir(parents=True, exist_ok=True)
+
+    resolved_crs = utm_crs if target_crs == "utm_auto" else target_crs
+    if output_format == "kml":
+        resolved_crs = "EPSG:4326"
+
+    export_gdf = _prepare_export_gdf(gdf_wgs84, resolved_crs, add_metrics)
     crs_tag = resolved_crs.replace(":", "").lower()
+    prefix = f"{safe_name}_{source_tag}" if source_tag else safe_name
 
     if output_format == "gpkg":
-        final_path = export_dir / f"{safe_name}_{crs_tag}.gpkg"
+        final_path = export_dir / f"{prefix}_{crs_tag}.gpkg"
         export_gdf.to_file(final_path, driver="GPKG")
     elif output_format == "geojson":
-        final_path = export_dir / f"{safe_name}_{crs_tag}.geojson"
+        final_path = export_dir / f"{prefix}_{crs_tag}.geojson"
         export_gdf.to_file(final_path, driver="GeoJSON")
     elif output_format == "parquet":
-        final_path = export_dir / f"{safe_name}_{crs_tag}.parquet"
+        final_path = export_dir / f"{prefix}_{crs_tag}.parquet"
         export_gdf.to_parquet(final_path, index=False)
     elif output_format == "kml":
-        final_path = export_dir / f"{safe_name}_epsg4326.kml"
+        final_path = export_dir / f"{prefix}_epsg4326.kml"
         export_gdf.to_file(final_path, driver="KML")
     elif output_format == "csv":
-        final_path = export_dir / f"{safe_name}_{crs_tag}.csv"
+        final_path = export_dir / f"{prefix}_{crs_tag}.csv"
         csv_df = pd.DataFrame(export_gdf.drop(columns=["geometry"]))
         csv_df["geometry_wkt"] = export_gdf.geometry.to_wkt()
         csv_df.to_csv(final_path, index=False, encoding="utf-8")
     elif output_format == "shp":
-        shp_dir = export_dir / f"shp_{crs_tag}"
+        shp_dir = export_dir / f"shp_{prefix}_{crs_tag}"
         shp_dir.mkdir(parents=True, exist_ok=True)
-        # Keep Shapefile DBF column names <= 10 chars cleanly
         shp_gdf = export_gdf.rename(
             columns={
                 "perimeter_m": "perim_m",
                 "centroid_lat": "cent_lat",
                 "centroid_lon": "cent_lon",
                 "confidence": "conf",
+                "building_type": "bldg_type",
             }
         )
-        shp_path = shp_dir / f"{safe_name}_{crs_tag}.shp"
+        shp_path = shp_dir / f"{prefix}_{crs_tag}.shp"
         shp_gdf.to_file(shp_path, driver="ESRI Shapefile")
 
-        final_path = export_dir / f"{safe_name}_{crs_tag}_shp.zip"
+        final_path = export_dir / f"{prefix}_{crs_tag}_shp.zip"
         with zipfile.ZipFile(final_path, "w", zipfile.ZIP_DEFLATED) as zf:
             for file in shp_dir.iterdir():
                 if file.is_file():
@@ -744,14 +1227,186 @@ def export_geodataframe(
     return final_path, resolved_crs
 
 
-def write_preview_geojson(gdf_wgs84: gpd.GeoDataFrame, output_dir: Path) -> tuple[Path, int, bool]:
-    """Write lightweight WGS84 preview GeoJSON for responsive web map visualization."""
+def export_multilayer_gpkg(
+    output_dir: Path,
+    safe_name: str,
+    target_crs: TargetCRS,
+    utm_crs: str,
+    filters: dict[str, Any] | None = None,
+    add_metrics: bool = True,
+    aoi_geojson: dict[str, Any] | None = None,
+) -> tuple[Path, str, list[str]]:
+    """
+    Create a single multi-layer GeoPackage (.gpkg) containing all available layers:
+    maxar_footprints, osm_buildings, hybrid_merged, urban_density_grid, and aoi_boundary.
+    """
+    export_dir = output_dir / "exports"
+    export_dir.mkdir(parents=True, exist_ok=True)
+
+    resolved_crs = utm_crs if target_crs == "utm_auto" else target_crs
+    crs_tag = resolved_crs.replace(":", "").lower()
+    bundle_path = export_dir / f"{safe_name}_multilayer_{crs_tag}.gpkg"
+    if bundle_path.exists():
+        bundle_path.unlink()
+
+    layers_written: list[str] = []
+
+    layer_specs: list[tuple[SourceView, str]] = [
+        ("maxar", "maxar_footprints"),
+        ("osm", "osm_buildings"),
+        ("hybrid", "hybrid_merged"),
+    ]
+    for src_key, layer_name in layer_specs:
+        gdf = _load_master(output_dir, src_key)
+        if gdf is None:
+            continue
+        filtered = apply_attribute_filters(gdf, filters)
+        prep_gdf = _prepare_export_gdf(filtered, resolved_crs, add_metrics)
+        prep_gdf.to_file(bundle_path, layer=layer_name, driver="GPKG")
+        layers_written.append(layer_name)
+
+    # Include latest urban density grid if previously calculated
+    urban_grid_file = export_dir / "urban_density_grid.gpkg"
+    if urban_grid_file.exists():
+        try:
+            ug = gpd.read_file(urban_grid_file)
+            if not ug.empty and str(ug.crs) != resolved_crs:
+                ug = ug.to_crs(resolved_crs)
+            ug.to_file(bundle_path, layer="urban_density_grid", driver="GPKG")
+            layers_written.append("urban_density_grid")
+        except Exception as exc:
+            logger.warning("Could not attach urban_density_grid to bundle: %s", exc)
+
+    # Include AOI boundary if present
+    if aoi_geojson is not None:
+        try:
+            aoi_geom = parse_aoi_geometry(aoi_geojson)
+            aoi_gdf = gpd.GeoDataFrame(
+                {"label": [safe_name]}, geometry=[aoi_geom], crs="EPSG:4326"
+            )
+            if resolved_crs != "EPSG:4326":
+                aoi_gdf = aoi_gdf.to_crs(resolved_crs)
+            aoi_gdf.to_file(bundle_path, layer="aoi_boundary", driver="GPKG")
+            layers_written.append("aoi_boundary")
+        except Exception as exc:
+            logger.warning("Could not attach aoi_boundary to bundle: %s", exc)
+
+    if not layers_written:
+        raise ValueError("Nenhuma camada disponível para exportar no pacote GeoPackage.")
+
+    return bundle_path, resolved_crs, layers_written
+
+
+def _compute_all_source_stats_and_previews(
+    output_dir: Path,
+    filters: dict[str, Any] | None,
+    utm_crs: str,
+    aoi_area_m2: float | None,
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Compute filtered stats and write preview GeoJSONs for every available source."""
+    sources_stats: dict[str, dict[str, Any]] = {}
+    previews_meta: dict[str, dict[str, Any]] = {}
+
+    for src in ("maxar", "osm", "hybrid"):
+        master_gdf = _load_master(output_dir, src)  # type: ignore[arg-type]
+        if master_gdf is None:
+            continue
+        raw_cnt = int(len(master_gdf))
+        filtered = apply_attribute_filters(master_gdf, filters)
+        sources_stats[src] = compute_metric_stats(
+            filtered, raw_count=raw_cnt, utm_crs=utm_crs, aoi_area_m2=aoi_area_m2
+        )
+        p_path, p_cnt, p_trunc = write_preview_geojson(
+            filtered, output_dir, filename=f"preview_{src}.geojson"
+        )
+        previews_meta[src] = {
+            "preview_file": str(p_path),
+            "preview_count": p_cnt,
+            "preview_truncated": p_trunc,
+        }
+
+    return sources_stats, previews_meta
+
+
+def fetch_osm_for_existing_job(
+    output_dir: Path,
+    aoi_geojson: dict[str, Any] | None,
+    clip_mode: ClipMode,
+    clean_geometries: bool,
+    utm_crs: str,
+    aoi_area_m2: float | None,
+    filters: dict[str, Any] | None = None,
+    hybrid_strategy: HybridStrategy = "osm_priority",
+    overlap_threshold: float = 0.25,
+    prefer_subdivided: bool = True,
+) -> dict[str, Any]:
+    """
+    Fetch OpenStreetMap buildings for a previously Maxar-only job, save osm_master.parquet,
+    conflate hybrid_master.parquet, and return updated multi-source stats & metadata.
+    """
+    maxar_gdf = _load_master(output_dir, "maxar")
+    aoi_geom = parse_aoi_geometry(aoi_geojson) if aoi_geojson is not None else None
+    prepared_aoi = prep(aoi_geom) if aoi_geom is not None else None
+
+    if aoi_geom is not None:
+        bbox = aoi_geom.bounds
+    elif maxar_gdf is not None and not maxar_gdf.empty:
+        bbox = tuple(float(x) for x in maxar_gdf.total_bounds)  # type: ignore[assignment]
+    else:
+        raise ValueError("Não existe AOI nem geometrias para determinar a área OSM.")
+
+    span_lon = bbox[2] - bbox[0]
+    span_lat = bbox[3] - bbox[1]
+    if span_lon > MAX_OSM_BBOX_DEG or span_lat > MAX_OSM_BBOX_DEG:
+        raise ValueError(
+            f"Área demasiado grande para a Overpass API ({span_lon:.2f}° × {span_lat:.2f}°). "
+            f"Usa uma AOI mais pequena (≤ ~20 km) para carregar o OSM."
+        )
+
+    osm_records = _fetch_osm_building_records(
+        bbox=bbox, aoi_geom=aoi_geom, prepared_aoi=prepared_aoi, clip_mode=clip_mode
+    )
+    osm_gdf = (
+        gpd.GeoDataFrame(osm_records, geometry="geometry", crs="EPSG:4326")
+        if osm_records
+        else _empty_unified_gdf()
+    )
+    if clean_geometries and not osm_gdf.empty:
+        osm_gdf, _ = clean_geodataframe(osm_gdf)
+    osm_gdf, resolved_utm, calc_aoi_area = enrich_with_metrics(
+        osm_gdf, aoi_geom=aoi_geom, utm_crs=utm_crs
+    )
+    final_aoi_area = aoi_area_m2 if aoi_area_m2 is not None else calc_aoi_area
+
     merged_dir = output_dir / "merged"
     merged_dir.mkdir(parents=True, exist_ok=True)
-    preview_path = merged_dir / "preview.geojson"
-    preview_gdf = gdf_wgs84.head(PREVIEW_LIMIT)
-    preview_gdf.to_file(preview_path, driver="GeoJSON")
-    return preview_path, int(len(preview_gdf)), len(gdf_wgs84) > PREVIEW_LIMIT
+    osm_gdf.to_parquet(merged_dir / "osm_master.parquet", index=False)
+
+    hybrid_gdf, hybrid_meta = build_hybrid_gdf(
+        maxar_gdf=maxar_gdf,
+        osm_gdf=osm_gdf,
+        utm_crs=resolved_utm,
+        strategy=hybrid_strategy,
+        overlap_threshold=overlap_threshold,
+        prefer_subdivided=prefer_subdivided,
+    )
+    hybrid_gdf.to_parquet(merged_dir / "hybrid_master.parquet", index=False)
+
+    sources_stats, previews_meta = _compute_all_source_stats_and_previews(
+        output_dir=output_dir,
+        filters=filters,
+        utm_crs=resolved_utm,
+        aoi_area_m2=final_aoi_area,
+    )
+
+    return {
+        "available_sources": [s for s in ("maxar", "osm", "hybrid") if s in sources_stats],
+        "osm_status": "ok",
+        "osm_message": f"{len(osm_gdf):,} edifícios carregados do OpenStreetMap.",
+        "hybrid_meta": hybrid_meta,
+        "sources_stats": sources_stats,
+        "previews": previews_meta,
+    }
 
 
 def reexport_from_master(
@@ -763,50 +1418,108 @@ def reexport_from_master(
     add_metrics: bool,
     utm_crs: str,
     aoi_area_m2: float | None,
+    export_source: ExportSource = "maxar",
+    hybrid_strategy: HybridStrategy = "osm_priority",
+    overlap_threshold: float = 0.25,
+    prefer_subdivided: bool = True,
+    aoi_geojson: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Re-apply filters, recompute stats/preview, and export a new file directly from master.parquet."""
-    master_path = output_dir / "merged" / "master.parquet"
-    if not master_path.exists():
+    """
+    Recompute Hybrid conflation (if both Maxar & OSM exist), re-apply filters to all sources,
+    and export either a single source or a multi-layer GeoPackage bundle.
+    """
+    maxar_gdf = _load_master(output_dir, "maxar")
+    osm_gdf = _load_master(output_dir, "osm")
+    if maxar_gdf is None and osm_gdf is None:
         raise FileNotFoundError("Master dataset not found for this job.")
 
-    master_gdf = gpd.read_parquet(master_path)
-    raw_count = int(len(master_gdf))
-    filtered_gdf = apply_attribute_filters(master_gdf, filters)
+    hybrid_meta = None
+    merged_dir = output_dir / "merged"
+    merged_dir.mkdir(parents=True, exist_ok=True)
 
-    stats = compute_metric_stats(
-        filtered_gdf, raw_count=raw_count, utm_crs=utm_crs, aoi_area_m2=aoi_area_m2
-    )
-    preview_path, preview_count, preview_truncated = write_preview_geojson(
-        filtered_gdf, output_dir
-    )
-    final_path, resolved_crs = export_geodataframe(
-        gdf_wgs84=filtered_gdf,
+    if maxar_gdf is not None and osm_gdf is not None:
+        hybrid_gdf, hybrid_meta = build_hybrid_gdf(
+            maxar_gdf=maxar_gdf,
+            osm_gdf=osm_gdf,
+            utm_crs=utm_crs,
+            strategy=hybrid_strategy,
+            overlap_threshold=overlap_threshold,
+            prefer_subdivided=prefer_subdivided,
+        )
+        hybrid_gdf.to_parquet(merged_dir / "hybrid_master.parquet", index=False)
+
+    sources_stats, previews_meta = _compute_all_source_stats_and_previews(
         output_dir=output_dir,
-        safe_name=safe_name,
-        output_format=output_format,
-        target_crs=target_crs,
+        filters=filters,
         utm_crs=utm_crs,
-        add_metrics=add_metrics,
+        aoi_area_m2=aoi_area_m2,
     )
+
+    available_sources = [s for s in ("maxar", "osm", "hybrid") if s in sources_stats]
+    layers_written: list[str] | None = None
+
+    if export_source == "all_layers":
+        final_path, resolved_crs, layers_written = export_multilayer_gpkg(
+            output_dir=output_dir,
+            safe_name=safe_name,
+            target_crs=target_crs,
+            utm_crs=utm_crs,
+            filters=filters,
+            add_metrics=add_metrics,
+            aoi_geojson=aoi_geojson,
+        )
+        primary_src: SourceView = (
+            "hybrid" if "hybrid" in sources_stats else ("maxar" if "maxar" in sources_stats else "osm")
+        )
+    else:
+        primary_src = export_source if export_source in sources_stats else available_sources[0]  # type: ignore[assignment]
+        chosen_gdf = _load_master(output_dir, primary_src)
+        assert chosen_gdf is not None
+        filtered_chosen = apply_attribute_filters(chosen_gdf, filters)
+        final_path, resolved_crs = export_geodataframe(
+            gdf_wgs84=filtered_chosen,
+            output_dir=output_dir,
+            safe_name=safe_name,
+            output_format=output_format,
+            target_crs=target_crs,
+            utm_crs=utm_crs,
+            add_metrics=add_metrics,
+            source_tag=primary_src,
+        )
+
+    primary_stats = sources_stats[primary_src]
+    primary_preview = previews_meta[primary_src]
+
+    # Also update default preview.geojson pointer
+    src_preview_path = Path(primary_preview["preview_file"])
+    default_preview = merged_dir / "preview.geojson"
+    if src_preview_path.exists():
+        default_preview.write_bytes(src_preview_path.read_bytes())
 
     return {
         "output_file": str(final_path),
-        "master_file": str(master_path),
-        "preview_file": str(preview_path),
-        "feature_count": int(len(filtered_gdf)),
-        "raw_feature_count": raw_count,
-        "preview_count": preview_count,
-        "preview_truncated": preview_truncated,
+        "preview_file": str(default_preview),
+        "active_source": primary_src,
+        "available_sources": available_sources,
+        "feature_count": primary_stats["feature_count"],
+        "raw_feature_count": primary_stats["raw_feature_count"],
+        "preview_count": primary_preview["preview_count"],
+        "preview_truncated": primary_preview["preview_truncated"],
         "resolved_crs": resolved_crs,
         "utm_crs": utm_crs,
         "aoi_area_m2": aoi_area_m2,
-        "stats": stats,
+        "stats": primary_stats,
+        "sources_stats": sources_stats,
+        "previews": previews_meta,
+        "hybrid_meta": hybrid_meta,
+        "bundle_layers": layers_written,
     }
 
 
 def run_extraction_pipeline(
     output_dir: Path,
     output_format: OutputFormat = "gpkg",
+    data_source: DataSourceMode = "both",
     country: str | None = None,
     aoi_geojson: dict[str, Any] | None = None,
     clip_mode: ClipMode = "clip",
@@ -814,15 +1527,20 @@ def run_extraction_pipeline(
     add_metrics: bool = True,
     clean_geometries: bool = True,
     filters: dict[str, Any] | None = None,
+    hybrid_strategy: HybridStrategy = "osm_priority",
+    overlap_threshold: float = 0.25,
+    prefer_subdivided: bool = True,
     max_tiles: int | None = None,
     use_cache: bool = True,
     progress_callback: Callable[[int, str, str], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
     """
-    Full GIS pipeline: parallel tile download (with cache) -> AOI filter/clip ->
-    geometry cleaning -> local UTM metric enrichment -> attribute filtering ->
-    stats & histograms -> master GeoParquet save -> multi-CRS/format export.
+    Full dual-source GIS pipeline:
+    - Extracts Maxar (parallel tile downloads + cache) and/or OpenStreetMap (Overpass)
+    - Preserves full Maxar & full OSM masters non-destructively
+    - Graceful OSM fallback in 'both' mode if Overpass fails or area is too large
+    - Computes configurable Hybrid conflation, per-source metric stats, and exports
     """
 
     def notify(percent: int, step: str, message: str) -> None:
@@ -841,287 +1559,313 @@ def run_extraction_pipeline(
         aoi_geom = parse_aoi_geometry(aoi_geojson)
         prepared_aoi = prep(aoi_geom)
 
-    label = country if country else "custom AOI"
-    notify(6, "fetching_links", f"Finding dataset tiles for {label}...")
-    matched_links = find_matching_links(country=country, aoi_geojson=aoi_geojson)
-
-    if matched_links.empty:
-        raise ValueError(f"No dataset tiles intersect {label}.")
-
-    if max_tiles is not None and max_tiles > 0:
-        matched_links = matched_links.head(max_tiles)
-
-    rows = list(matched_links.itertuples(index=False))
-    total_tiles = len(rows)
-    notify(10, "downloading", f"Matched {total_tiles} tile(s). Downloading in parallel...")
-
-    # Step 1: Parallel tile downloads (up to 4 concurrent streams)
-    downloaded_tiles: dict[int, tuple[Path, bool]] = {}
-    cached_hits = 0
-
-    with ThreadPoolExecutor(max_workers=min(4, total_tiles)) as dl_pool:
-        future_map = {
-            dl_pool.submit(
-                _download_tile, row.QuadKey, row.Url, use_cache, cancel_event
-            ): idx
-            for idx, row in enumerate(rows)
-        }
-        completed_dl = 0
-        for fut in as_completed(future_map):
-            _check_cancelled(cancel_event)
-            idx = future_map[fut]
-            tile_path, from_cache = fut.result()
-            downloaded_tiles[idx] = (tile_path, from_cache)
-            if from_cache:
-                cached_hits += 1
-            completed_dl += 1
-            pct = 10 + int((completed_dl / total_tiles) * 30)
-            tag = "cache" if from_cache else "downloaded"
-            notify(
-                pct,
-                "downloading",
-                f"Tile {completed_dl}/{total_tiles} ({rows[idx].QuadKey}) ready [{tag}]",
-            )
-
-    # Step 2: Parse & spatially filter/clip each tile
-    all_records: list[dict[str, Any]] = []
-    for idx, row in enumerate(rows):
-        _check_cancelled(cancel_event)
-        tile_file, _ = downloaded_tiles[idx]
-        tile_records = _read_tile_features(
-            tile_file=tile_file,
-            quadkey=row.QuadKey,
-            location=row.Location,
-            aoi_geom=aoi_geom,
-            prepared_aoi=prepared_aoi,
-            clip_mode=clip_mode,
-            cancel_event=cancel_event,
-        )
-        all_records.extend(tile_records)
-        pct = 40 + int(((idx + 1) / total_tiles) * 28)
-        notify(
-            pct,
-            "processing",
-            f"Parsed tile {idx + 1}/{total_tiles} ({row.QuadKey}): {len(tile_records):,} buildings",
-        )
-
-    _check_cancelled(cancel_event)
-    notify(70, "merging", f"Building GeoDataFrame ({len(all_records):,} footprints)...")
-
-    if all_records:
-        master_gdf = gpd.GeoDataFrame(all_records, geometry="geometry", crs="EPSG:4326")
-    else:
-        master_gdf = gpd.GeoDataFrame(
-            {"height": [], "confidence": [], "quadkey": [], "location": []},
-            geometry=gpd.GeoSeries([], crs="EPSG:4326"),
-            crs="EPSG:4326",
-        )
-
-    removed_invalid = 0
-    if clean_geometries and not master_gdf.empty:
-        notify(74, "cleaning", "Running geometry cleanup (make_valid & deduplication)...")
-        master_gdf, removed_invalid = clean_geodataframe(master_gdf)
-        if removed_invalid:
-            notify(
-                76,
-                "cleaning",
-                f"Removed {removed_invalid:,} duplicate/invalid geometries.",
-            )
-
-    _check_cancelled(cancel_event)
-    notify(79, "metrics", "Computing metric area, perimeter & centroids in local UTM...")
-    master_gdf, utm_crs, aoi_area_m2 = enrich_with_metrics(master_gdf, aoi_geom)
-
-    # Save unfiltered enriched master GeoParquet for instant post-extraction re-filtering/re-export
-    master_path = merged_dir / "master.parquet"
-    master_gdf.to_parquet(master_path, index=False)
-
-    raw_count = int(len(master_gdf))
-    filtered_gdf = apply_attribute_filters(master_gdf, filters)
-    feature_count = int(len(filtered_gdf))
-
-    if raw_count != feature_count:
-        notify(
-            84,
-            "filtering",
-            f"Attribute filters kept {feature_count:,}/{raw_count:,} footprints.",
-        )
-
-    stats = compute_metric_stats(
-        filtered_gdf, raw_count=raw_count, utm_crs=utm_crs, aoi_area_m2=aoi_area_m2
-    )
-    preview_path, preview_count, preview_truncated = write_preview_geojson(
-        filtered_gdf, output_dir
-    )
-
     safe_name = (
         re.sub(r"[^a-z0-9_]+", "_", (country or "aoi").lower()).strip("_") or "aoi"
     )
+
+    maxar_gdf: gpd.GeoDataFrame | None = None
+    osm_gdf: gpd.GeoDataFrame | None = None
+    total_tiles = 0
+    cached_hits = 0
+    removed_invalid = 0
+    utm_crs: str | None = None
+    aoi_area_m2: float | None = None
+
+    # ================= PART A: MAXAR / MICROSOFT ML =================
+    if data_source in ("maxar", "both"):
+        label = country if country else "custom AOI"
+        notify(6, "fetching_links", f"Finding Maxar/Microsoft tiles for {label}...")
+        matched_links = find_matching_links(country=country, aoi_geojson=aoi_geojson)
+
+        if matched_links.empty:
+            if data_source == "maxar":
+                raise ValueError(f"No Maxar dataset tiles intersect {label}.")
+            notify(12, "downloading", "No Maxar tiles in this area — proceeding with OSM.")
+            maxar_gdf = _empty_unified_gdf()
+        else:
+            if max_tiles is not None and max_tiles > 0:
+                matched_links = matched_links.head(max_tiles)
+
+            rows = list(matched_links.itertuples(index=False))
+            total_tiles = len(rows)
+            notify(10, "downloading", f"Matched {total_tiles} Maxar tile(s). Downloading in parallel...")
+
+            downloaded_tiles: dict[int, tuple[Path, bool]] = {}
+            with ThreadPoolExecutor(max_workers=min(4, total_tiles)) as dl_pool:
+                future_map = {
+                    dl_pool.submit(
+                        _download_tile, row.QuadKey, row.Url, use_cache, cancel_event
+                    ): idx
+                    for idx, row in enumerate(rows)
+                }
+                completed_dl = 0
+                for fut in as_completed(future_map):
+                    _check_cancelled(cancel_event)
+                    idx = future_map[fut]
+                    tile_path, from_cache = fut.result()
+                    downloaded_tiles[idx] = (tile_path, from_cache)
+                    if from_cache:
+                        cached_hits += 1
+                    completed_dl += 1
+                    pct = 10 + int((completed_dl / total_tiles) * 25)
+                    tag = "cache" if from_cache else "downloaded"
+                    notify(
+                        pct,
+                        "downloading",
+                        f"Maxar tile {completed_dl}/{total_tiles} ({rows[idx].QuadKey}) ready [{tag}]",
+                    )
+
+            all_records: list[dict[str, Any]] = []
+            for idx, row in enumerate(rows):
+                _check_cancelled(cancel_event)
+                tile_file, _ = downloaded_tiles[idx]
+                tile_records = _read_tile_features(
+                    tile_file=tile_file,
+                    quadkey=row.QuadKey,
+                    location=row.Location,
+                    aoi_geom=aoi_geom,
+                    prepared_aoi=prepared_aoi,
+                    clip_mode=clip_mode,
+                    cancel_event=cancel_event,
+                )
+                all_records.extend(tile_records)
+                pct = 36 + int(((idx + 1) / total_tiles) * 20)
+                notify(
+                    pct,
+                    "processing",
+                    f"Parsed Maxar tile {idx + 1}/{total_tiles} ({row.QuadKey}): {len(tile_records):,} buildings",
+                )
+
+            maxar_gdf = (
+                gpd.GeoDataFrame(all_records, geometry="geometry", crs="EPSG:4326")
+                if all_records
+                else _empty_unified_gdf()
+            )
+
+        if clean_geometries and not maxar_gdf.empty:
+            notify(58, "cleaning", "Cleaning Maxar geometries (make_valid & deduplication)...")
+            maxar_gdf, rem = clean_geodataframe(maxar_gdf)
+            removed_invalid += rem
+
+        maxar_gdf, utm_crs, aoi_area_m2 = enrich_with_metrics(maxar_gdf, aoi_geom)
+        maxar_gdf = _normalize_schema(maxar_gdf, "maxar")
+        maxar_gdf.to_parquet(merged_dir / "maxar_master.parquet", index=False)
+        # Keep legacy master.parquet mirror for backward compatibility
+        maxar_gdf.to_parquet(merged_dir / "master.parquet", index=False)
+
+    # ================= PART B: OPENSTREETMAP (OVERPASS) =================
+    osm_status = "not_requested"
+    osm_message = ""
+
+    if data_source in ("osm", "both"):
+        _check_cancelled(cancel_event)
+        if aoi_geom is None:
+            if data_source == "osm":
+                raise ValueError("Modo 'Só OSM' requer uma Área de Interesse (AOI) definida.")
+            osm_status = "skipped_no_aoi"
+            osm_message = "OSM ignorado no modo País Inteiro (disponível no modo AOI)."
+            notify(65, "osm", osm_message)
+        else:
+            b = aoi_geom.bounds
+            span_lon, span_lat = b[2] - b[0], b[3] - b[1]
+            if span_lon > MAX_OSM_BBOX_DEG or span_lat > MAX_OSM_BBOX_DEG:
+                msg = (
+                    f"Área demasiado grande para Overpass ({span_lon:.2f}° × {span_lat:.2f}°). "
+                    f"Extração continua com Só Maxar."
+                )
+                if data_source == "osm":
+                    raise ValueError(
+                        f"Área demasiado grande para modo Só OSM ({span_lon:.2f}° × {span_lat:.2f}°). Desenha uma AOI ≤ ~20 km."
+                    )
+                osm_status = "skipped_too_large"
+                osm_message = msg
+                notify(65, "osm", f"[AVISO] {msg}")
+            else:
+                notify(64, "osm", "Fetching OpenStreetMap buildings via Overpass API...")
+                try:
+                    osm_records = _fetch_osm_building_records(
+                        bbox=b,
+                        aoi_geom=aoi_geom,
+                        prepared_aoi=prepared_aoi,
+                        clip_mode=clip_mode,
+                    )
+                    osm_gdf = (
+                        gpd.GeoDataFrame(osm_records, geometry="geometry", crs="EPSG:4326")
+                        if osm_records
+                        else _empty_unified_gdf()
+                    )
+                    if clean_geometries and not osm_gdf.empty:
+                        osm_gdf, rem_o = clean_geodataframe(osm_gdf)
+                        removed_invalid += rem_o
+                    osm_gdf, utm_crs, aoi_area_m2 = enrich_with_metrics(
+                        osm_gdf, aoi_geom=aoi_geom, utm_crs=utm_crs
+                    )
+                    osm_gdf = _normalize_schema(osm_gdf, "osm")
+                    osm_gdf.to_parquet(merged_dir / "osm_master.parquet", index=False)
+                    osm_status = "ok"
+                    osm_message = f"{len(osm_gdf):,} edifícios obtidos do OpenStreetMap."
+                    notify(74, "osm", osm_message)
+                except Exception as exc:
+                    if data_source == "osm":
+                        raise RuntimeError(f"Falha ao obter dados do OpenStreetMap: {exc}") from exc
+                    osm_status = "failed"
+                    osm_message = (
+                        f"Overpass API indisponível ({exc}). Extração concluída com Só Maxar — "
+                        f"podes tentar carregar o OSM mais tarde na aba Análise."
+                    )
+                    notify(74, "osm", f"[AVISO] {osm_message}")
+
+    # ================= PART C: HYBRID CONFLATION =================
+    resolved_utm = utm_crs or "EPSG:3857"
+    hybrid_meta: dict[str, Any] | None = None
+    if maxar_gdf is not None and osm_gdf is not None:
+        _check_cancelled(cancel_event)
+        notify(79, "conflation", f"Building Hybrid layer ({hybrid_strategy})...")
+        hybrid_gdf, hybrid_meta = build_hybrid_gdf(
+            maxar_gdf=maxar_gdf,
+            osm_gdf=osm_gdf,
+            utm_crs=resolved_utm,
+            strategy=hybrid_strategy,
+            overlap_threshold=overlap_threshold,
+            prefer_subdivided=prefer_subdivided,
+        )
+        hybrid_gdf.to_parquet(merged_dir / "hybrid_master.parquet", index=False)
+        notify(
+            83,
+            "conflation",
+            f"Hybrid layer: {hybrid_meta['hybrid_total']:,} buildings "
+            f"({hybrid_meta['from_osm']:,} OSM + {hybrid_meta['from_maxar']:,} Maxar; "
+            f"{hybrid_meta['heights_inherited']:,} heights inherited).",
+        )
+
+    # ================= PART D: STATS, PREVIEWS & INITIAL EXPORT =================
+    _check_cancelled(cancel_event)
+    notify(87, "stats", "Computing metric statistics and WebGL previews...")
+    sources_stats, previews_meta = _compute_all_source_stats_and_previews(
+        output_dir=output_dir,
+        filters=filters,
+        utm_crs=resolved_utm,
+        aoi_area_m2=aoi_area_m2,
+    )
+
+    available_sources = [s for s in ("maxar", "osm", "hybrid") if s in sources_stats]
+    primary_source: SourceView = (
+        "hybrid"
+        if "hybrid" in sources_stats
+        else ("osm" if "osm" in sources_stats else "maxar")
+    )
+
+    primary_preview_file = Path(previews_meta[primary_source]["preview_file"])
+    default_preview = merged_dir / "preview.geojson"
+    if primary_preview_file.exists():
+        default_preview.write_bytes(primary_preview_file.read_bytes())
+
     notify(
-        90,
+        92,
         "exporting",
-        f"Exporting {feature_count:,} footprints as {output_format.upper()} ({target_crs})...",
+        f"Exporting {primary_source.upper()} ({sources_stats[primary_source]['feature_count']:,} buildings) as {output_format.upper()}...",
     )
     _check_cancelled(cancel_event)
 
-    final_path, resolved_crs = export_geodataframe(
-        gdf_wgs84=filtered_gdf,
-        output_dir=output_dir,
-        safe_name=safe_name,
-        output_format=output_format,
-        target_crs=target_crs,
-        utm_crs=utm_crs,
-        add_metrics=add_metrics,
-    )
+    bundle_layers: list[str] | None = None
+    if output_format == "gpkg" and len(available_sources) > 1:
+        # When both Maxar & OSM are available and format is GPKG, export the rich multi-layer GPKG!
+        final_path, resolved_crs, bundle_layers = export_multilayer_gpkg(
+            output_dir=output_dir,
+            safe_name=safe_name,
+            target_crs=target_crs,
+            utm_crs=resolved_utm,
+            filters=filters,
+            add_metrics=add_metrics,
+            aoi_geojson=aoi_geojson,
+        )
+    else:
+        chosen_gdf = _load_master(output_dir, primary_source)
+        assert chosen_gdf is not None
+        filtered_chosen = apply_attribute_filters(chosen_gdf, filters)
+        final_path, resolved_crs = export_geodataframe(
+            gdf_wgs84=filtered_chosen,
+            output_dir=output_dir,
+            safe_name=safe_name,
+            output_format=output_format,
+            target_crs=target_crs,
+            utm_crs=resolved_utm,
+            add_metrics=add_metrics,
+            source_tag=primary_source,
+        )
 
+    primary_stats = sources_stats[primary_source]
     notify(
         100,
         "completed",
-        f"Done! {feature_count:,} footprints exported as {output_format.upper()} ({resolved_crs}).",
+        f"Done! {primary_stats['feature_count']:,} footprints ({primary_source.upper()}) exported as {output_format.upper()} ({resolved_crs}).",
     )
 
     return {
         "output_file": str(final_path),
-        "master_file": str(master_path),
-        "preview_file": str(preview_path),
-        "feature_count": feature_count,
-        "raw_feature_count": raw_count,
+        "preview_file": str(default_preview),
+        "active_source": primary_source,
+        "available_sources": available_sources,
+        "osm_status": osm_status,
+        "osm_message": osm_message,
+        "hybrid_meta": hybrid_meta,
+        "bundle_layers": bundle_layers,
+        "feature_count": primary_stats["feature_count"],
+        "raw_feature_count": primary_stats["raw_feature_count"],
         "removed_invalid_count": removed_invalid,
-        "preview_count": preview_count,
-        "preview_truncated": preview_truncated,
+        "preview_count": previews_meta[primary_source]["preview_count"],
+        "preview_truncated": previews_meta[primary_source]["preview_truncated"],
         "tile_count": total_tiles,
         "cached_hits": cached_hits,
         "resolved_crs": resolved_crs,
-        "utm_crs": utm_crs,
+        "utm_crs": resolved_utm,
         "aoi_area_m2": aoi_area_m2,
-        "stats": stats,
+        "stats": primary_stats,
+        "sources_stats": sources_stats,
+        "previews": previews_meta,
     }
-
-
-OVERPASS_ENDPOINTS = [
-    "https://overpass-api.de/api/interpreter",
-    "https://lz4.overpass-api.de/api/interpreter",
-    "https://z.overpass-api.de/api/interpreter",
-    "https://overpass.kumi.systems/api/interpreter",
-    "https://overpass.private.coffee/api/interpreter",
-]
-
-
-def _fetch_osm_buildings(bbox: tuple[float, float, float, float]) -> list[Polygon]:
-    """Query Overpass API for OpenStreetMap buildings inside (min_lon, min_lat, max_lon, max_lat)."""
-    min_lon, min_lat, max_lon, max_lat = bbox
-    query = (
-        f"[out:json][timeout:30];"
-        f"("
-        f'way["building"]({min_lat:.6f},{min_lon:.6f},{max_lat:.6f},{max_lon:.6f});'
-        f'relation["building"]({min_lat:.6f},{min_lon:.6f},{max_lat:.6f},{max_lon:.6f});'
-        f");"
-        f"out geom;"
-    )
-
-    last_err: Exception | None = None
-    data = None
-    for endpoint in OVERPASS_ENDPOINTS:
-        try:
-            resp = requests.post(
-                endpoint,
-                data={"data": query},
-                headers={
-                    "User-Agent": "MaxarFootprintsExtraction/3.0 (https://github.com/edgarfigueira/MaxarFootprintsExtraction)",
-                    "Accept": "application/json",
-                },
-                timeout=35,
-            )
-            resp.raise_for_status()
-            parsed = resp.json()
-            if isinstance(parsed, dict) and "elements" in parsed:
-                data = parsed
-                break
-        except Exception as exc:
-            last_err = exc
-            continue
-
-    if data is None:
-        raise RuntimeError(f"Overpass API unreachable: {last_err}")
-
-    polygons: list[Polygon] = []
-    for elem in data.get("elements", []):
-        etype = elem.get("type")
-        if etype == "way":
-            geom_pts = elem.get("geometry") or []
-            if len(geom_pts) >= 4:
-                coords = [(p["lon"], p["lat"]) for p in geom_pts]
-                if coords[0] != coords[-1]:
-                    coords.append(coords[0])
-                try:
-                    poly = Polygon(coords)
-                    if not poly.is_valid:
-                        poly = make_valid(poly)
-                    poly = _extract_polygon_only(poly)
-                    if poly is not None and not poly.is_empty:
-                        polygons.append(poly)
-                except Exception:
-                    continue
-        elif etype == "relation":
-            for member in elem.get("members", []):
-                if member.get("role") == "outer" and member.get("geometry"):
-                    geom_pts = member["geometry"]
-                    if len(geom_pts) >= 4:
-                        coords = [(p["lon"], p["lat"]) for p in geom_pts]
-                        if coords[0] != coords[-1]:
-                            coords.append(coords[0])
-                        try:
-                            poly = Polygon(coords)
-                            if not poly.is_valid:
-                                poly = make_valid(poly)
-                            poly = _extract_polygon_only(poly)
-                            if poly is not None and not poly.is_empty:
-                                polygons.append(poly)
-                        except Exception:
-                            continue
-
-    return polygons
 
 
 def compare_job_with_osm(
     output_dir: Path,
     filters: dict[str, Any] | None = None,
-    max_bbox_deg: float = 0.18,
+    max_bbox_deg: float = MAX_OSM_BBOX_DEG,
 ) -> dict[str, Any]:
     """
-    Compare a completed job's footprints against OpenStreetMap buildings (Overpass API)
-    and highlight buildings present in Maxar/Microsoft but missing in OSM.
+    Compare Maxar footprints against OpenStreetMap buildings (reusing osm_master.parquet if
+    already fetched, or querying Overpass API on demand) and highlight buildings missing in OSM.
     """
-    master_path = output_dir / "merged" / "master.parquet"
-    if not master_path.exists():
-        raise FileNotFoundError("Master dataset not found for this job.")
+    gdf = _load_master(output_dir, "maxar")
+    if gdf is None:
+        raise FileNotFoundError("Maxar dataset not found for this job.")
 
-    gdf = gpd.read_parquet(master_path)
     gdf = apply_attribute_filters(gdf, filters)
     if gdf.empty:
-        raise ValueError("No footprints available to compare.")
+        raise ValueError("No Maxar footprints available to compare.")
 
-    min_lon, min_lat, max_lon, max_lat = gdf.total_bounds
-    span_lon = max_lon - min_lon
-    span_lat = max_lat - min_lat
-    if span_lon > max_bbox_deg or span_lat > max_bbox_deg:
-        raise ValueError(
-            f"Área demasiado grande para consulta Overpass ({span_lon:.2f}° × {span_lat:.2f}°). "
-            f"Desenha uma AOI mais pequena (ex: bairro, vila ou centro urbano <= ~15 km)."
-        )
+    # Reuse cached osm_master.parquet if already downloaded for this job
+    existing_osm = _load_master(output_dir, "osm")
+    if existing_osm is not None:
+        osm_polys = list(existing_osm.geometry)
+    else:
+        min_lon, min_lat, max_lon, max_lat = gdf.total_bounds
+        span_lon = max_lon - min_lon
+        span_lat = max_lat - min_lat
+        if span_lon > max_bbox_deg or span_lat > max_bbox_deg:
+            raise ValueError(
+                f"Área demasiado grande para consulta Overpass ({span_lon:.2f}° × {span_lat:.2f}°). "
+                f"Desenha uma AOI mais pequena (≤ ~20 km)."
+            )
+        recs = _fetch_osm_building_records((min_lon, min_lat, max_lon, max_lat))
+        osm_polys = [r["geometry"] for r in recs]
 
-    osm_polys = _fetch_osm_buildings((min_lon, min_lat, max_lon, max_lat))
     osm_count = len(osm_polys)
-
     statuses: list[str] = []
     if osm_polys:
         tree = STRtree(osm_polys)
         for geom in gdf.geometry:
             idxs = tree.query(geom, predicate="intersects")
-            if len(idxs) > 0:
-                statuses.append("mapped_in_osm")
-            else:
-                statuses.append("missing_in_osm")
+            statuses.append("mapped_in_osm" if len(idxs) > 0 else "missing_in_osm")
     else:
         statuses = ["missing_in_osm"] * len(gdf)
 
@@ -1134,18 +1878,12 @@ def compare_job_with_osm(
     total = int(len(classified))
     osm_coverage_pct = round((mapped_count / total) * 100.0, 1) if total > 0 else 0.0
 
-    # Save missing-in-OSM buildings for download (QGIS / JOSM inspection)
     export_dir = output_dir / "exports"
     export_dir.mkdir(parents=True, exist_ok=True)
     missing_path = export_dir / "missing_in_osm.geojson"
     missing_gdf.to_file(missing_path, driver="GeoJSON")
 
-    # Save classified preview GeoJSON so map shows red/green gap status
-    merged_dir = output_dir / "merged"
     classified_preview = classified.head(PREVIEW_LIMIT)
-    classified_preview_path = merged_dir / "osm_gap_preview.geojson"
-    classified_preview.to_file(classified_preview_path, driver="GeoJSON")
-
     osm_features = [
         {"type": "Feature", "geometry": mapping(p), "properties": {"source": "osm"}}
         for p in osm_polys[:20000]
@@ -1166,7 +1904,6 @@ def compare_job_with_osm(
 
 
 def _classify_urban_fabric(io_pct: float, iu_far: float) -> tuple[str, str]:
-    """Classify preliminary urban fabric density from Io (%) and Iu (FAR)."""
     if io_pct < 5.0 and iu_far < 0.10:
         return (
             "Rural / Disperso",
@@ -1190,6 +1927,7 @@ def _classify_urban_fabric(io_pct: float, iu_far: float) -> tuple[str, str]:
 
 def compute_urban_density(
     output_dir: Path,
+    source: SourceView = "maxar",
     aoi_geojson: dict[str, Any] | None = None,
     filters: dict[str, Any] | None = None,
     utm_crs: str | None = None,
@@ -1199,16 +1937,16 @@ def compute_urban_density(
 ) -> dict[str, Any]:
     """
     Compute preliminary urban density & morphology indicators (Io, Iu/FAR, ABC, volume,
-    buildings/ha, morphological profile, fabric class) and a regular metric UTM spatial grid.
+    buildings/ha, morphological profile, fabric class) and a regular metric UTM grid
+    for the selected source ('maxar', 'osm', or 'hybrid'), prioritizing real OSM levels.
     """
-    master_path = output_dir / "merged" / "master.parquet"
-    if not master_path.exists():
-        raise FileNotFoundError("Master dataset not found for this job.")
+    gdf_wgs84 = _load_master(output_dir, source)
+    if gdf_wgs84 is None:
+        raise FileNotFoundError(f"Camada '{source}' não encontrada para esta extração.")
 
-    gdf_wgs84 = gpd.read_parquet(master_path)
     gdf_wgs84 = apply_attribute_filters(gdf_wgs84, filters)
     if gdf_wgs84.empty:
-        raise ValueError("Sem edifícios disponíveis para análise urbanística.")
+        raise ValueError(f"Sem edifícios disponíveis na camada '{source}' para análise urbanística.")
 
     aoi_geom_wgs84: BaseGeometry | None = None
     if aoi_geojson is not None:
@@ -1217,19 +1955,25 @@ def compute_urban_density(
     resolved_utm = utm_crs or _estimate_local_utm_crs(gdf_wgs84, aoi_geom_wgs84)
     gdf_utm = gdf_wgs84.to_crs(resolved_utm).copy()
 
-    # Metric building areas & height-derived floors / ABC / volume
     areas = gdf_utm.geometry.area
     heights = gdf_utm["height"].astype(float)
-    has_height = heights > 0
-    height_known_count = int(has_height.sum())
-    total_buildings = int(len(gdf_utm))
-    height_reliability_pct = round((height_known_count / total_buildings) * 100.0, 1)
+    levels = gdf_utm["levels"].astype(float) if "levels" in gdf_utm.columns else pd.Series(-1.0, index=gdf_utm.index)
 
-    floors = heights.where(has_height, float(default_floors * floor_height_m)) / float(
-        floor_height_m
-    )
-    floors = floors.round().clip(lower=1).astype(int)
-    heights_used = heights.where(has_height, float(default_floors * floor_height_m))
+    has_levels = levels > 0
+    has_height_only = (~has_levels) & (heights > 0)
+    levels_known_count = int(has_levels.sum())
+    height_known_count = int(has_height_only.sum())
+    total_buildings = int(len(gdf_utm))
+    observed_pct = round(((levels_known_count + height_known_count) / total_buildings) * 100.0, 1)
+
+    # Priority: real OSM levels > satellite height / floor_height_m > default_floors
+    floors_from_height = (heights / float(floor_height_m)).round().clip(lower=1)
+    floors = pd.Series(float(default_floors), index=gdf_utm.index)
+    floors = floors.where(~has_height_only, floors_from_height)
+    floors = floors.where(~has_levels, levels.round().clip(lower=1)).astype(int)
+
+    # Height for volume: explicit height > floors * floor_height_m
+    heights_used = heights.where(heights > 0, floors.astype(float) * float(floor_height_m))
 
     gdf_utm["area_m2_calc"] = areas
     gdf_utm["floors_est"] = floors
@@ -1237,7 +1981,6 @@ def compute_urban_density(
     gdf_utm["abc_m2"] = areas * floors
     gdf_utm["volume_m3"] = areas * heights_used
 
-    # Reference territory geometry & area (AOI preferred, fallback convex hull)
     if aoi_geom_wgs84 is not None and not aoi_geom_wgs84.is_empty:
         ref_geom_utm = gpd.GeoSeries([aoi_geom_wgs84], crs="EPSG:4326").to_crs(resolved_utm).iloc[0]
         area_source = "aoi"
@@ -1262,7 +2005,6 @@ def compute_urban_density(
 
     fabric_class, fabric_description = _classify_urban_fabric(io_pct, iu_far)
 
-    # Morphological footprint profile
     morph_defs = [
         ("small", "Pequeno porte / Anexos (<50 m²)", 0.0, 50.0),
         ("single", "Unifamiliar / Pequeno (50–200 m²)", 50.0, 200.0),
@@ -1271,10 +2013,7 @@ def compute_urban_density(
     ]
     morphology = []
     for key, label, lo, hi in morph_defs:
-        if hi is None:
-            cnt = int((areas >= lo).sum())
-        else:
-            cnt = int(((areas >= lo) & (areas < hi)).sum())
+        cnt = int((areas >= lo).sum()) if hi is None else int(((areas >= lo) & (areas < hi)).sum())
         morphology.append(
             {
                 "key": key,
@@ -1284,7 +2023,6 @@ def compute_urban_density(
             }
         )
 
-    # Regular UTM grid with safety cap (auto-upscale cell size if area is huge)
     minx, miny, maxx, maxy = ref_geom_utm.bounds
     step = int(max(50, cell_size_m))
     for candidate in (step, 250, 500, 1000, 2500, 5000):
@@ -1298,13 +2036,11 @@ def compute_urban_density(
     else:
         step = 5000
 
-    # Snap origin to grid step for clean alignment
     origin_x = math.floor(minx / step) * step
     origin_y = math.floor(miny / step) * step
     nx = max(1, math.ceil((maxx - origin_x) / step))
     ny = max(1, math.ceil((maxy - origin_y) / step))
 
-    # Fast O(N) centroid binning of buildings into grid cells
     centroids = gdf_utm.geometry.centroid
     gdf_utm["gx"] = ((centroids.x - origin_x) // step).astype(int)
     gdf_utm["gy"] = ((centroids.y - origin_y) // step).astype(int)
@@ -1320,9 +2056,7 @@ def compute_urban_density(
             mean_floors=("floors_est", "mean"),
         )
     )
-    stats_by_cell = {
-        (int(r.gx), int(r.gy)): r for r in grouped.itertuples(index=False)
-    }
+    stats_by_cell = {(int(r.gx), int(r.gy)): r for r in grouped.itertuples(index=False)}
 
     prepared_ref = prep(ref_geom_utm)
     grid_rows: list[dict[str, Any]] = []
@@ -1369,6 +2103,7 @@ def compute_urban_density(
             grid_rows.append(
                 {
                     "cell_id": f"C_{ix}_{iy}",
+                    "source": source,
                     "cell_area_m2": round(cell_area_m2, 1),
                     "cell_area_ha": round(cell_area_ha, 3),
                     "buildings_count": b_cnt,
@@ -1389,7 +2124,6 @@ def compute_urban_density(
     grid_utm = gpd.GeoDataFrame(grid_rows, geometry="geometry", crs=resolved_utm)
     grid_wgs84 = grid_utm.to_crs("EPSG:4326")
 
-    # Export GPKG (UTM), GeoJSON (WGS84), and Summary CSV
     export_dir = output_dir / "exports"
     export_dir.mkdir(parents=True, exist_ok=True)
     grid_gpkg_path = export_dir / "urban_density_grid.gpkg"
@@ -1400,6 +2134,7 @@ def compute_urban_density(
     grid_wgs84.to_file(grid_geojson_path, driver="GeoJSON")
 
     summary = {
+        "source": source,
         "utm_crs": resolved_utm,
         "area_source": area_source,
         "reference_area_m2": round(ref_area_m2, 2),
@@ -1417,8 +2152,9 @@ def compute_urban_density(
         "mean_height_used_m": mean_height_used,
         "floor_height_m": float(floor_height_m),
         "default_floors": int(default_floors),
+        "levels_known_count": levels_known_count,
         "height_known_count": height_known_count,
-        "height_reliability_pct": height_reliability_pct,
+        "height_reliability_pct": observed_pct,
         "fabric_class": fabric_class,
         "fabric_description": fabric_description,
         "requested_cell_size_m": int(cell_size_m),
@@ -1443,5 +2179,3 @@ def compute_urban_density(
             "csv": str(summary_csv_path),
         },
     }
-
-

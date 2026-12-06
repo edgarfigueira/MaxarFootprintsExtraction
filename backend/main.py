@@ -1,5 +1,5 @@
 """
-FastAPI backend for MaxarFootprintsExtraction web application (Phase 2).
+FastAPI backend for MaxarFootprintsExtraction web application (v4.0 Dual-Source: Maxar + OSM + Hybrid).
 """
 
 from __future__ import annotations
@@ -24,6 +24,8 @@ from backend.extractor import (
     clear_tile_cache,
     compare_job_with_osm,
     compute_urban_density,
+    export_multilayer_gpkg,
+    fetch_osm_for_existing_job,
     get_cache_stats,
     get_quadkeys_geojson,
     list_available_countries,
@@ -46,16 +48,15 @@ FRONTEND_DIR = BASE_DIR / "frontend"
 OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
 init_db()
 
-app = FastAPI(title="Maxar Footprints Extraction", version="3.1.0")
+app = FastAPI(title="Maxar Footprints Extraction", version="4.0.0")
 executor = ThreadPoolExecutor(max_workers=2)
 
-# Active in-memory jobs & cancellation events (persisted to SQLite on state transitions)
 active_jobs: dict[str, dict[str, Any]] = {}
 job_cancel_events: dict[str, threading.Event] = {}
 
 NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
 NOMINATIM_HEADERS = {
-    "User-Agent": "MaxarFootprintsExtraction/2.2 (https://github.com/edgarfigueira/MaxarFootprintsExtraction)",
+    "User-Agent": "MaxarFootprintsExtraction/4.0 (https://github.com/edgarfigueira/MaxarFootprintsExtraction)",
     "Accept-Language": "pt,en;q=0.8",
 }
 
@@ -69,6 +70,10 @@ FAVICON_SVG = (
 
 FormatType = Literal["geojson", "gpkg", "shp", "parquet", "kml", "csv"]
 CRSType = Literal["EPSG:4326", "EPSG:3763", "EPSG:3857", "utm_auto"]
+DataSourceType = Literal["maxar", "osm", "both"]
+SourceViewType = Literal["maxar", "osm", "hybrid"]
+ExportSourceType = Literal["maxar", "osm", "hybrid", "all_layers"]
+HybridStrategyType = Literal["osm_priority", "maxar_priority"]
 
 
 class FilterParams(BaseModel):
@@ -88,6 +93,7 @@ class QuadkeysRequest(BaseModel):
 
 class ExtractRequest(BaseModel):
     label: str | None = None
+    data_source: DataSourceType = "both"
     country: str | None = None
     aoi_geojson: dict[str, Any] | None = None
     clip_mode: Literal["clip", "intersects", "centroid"] = "clip"
@@ -96,6 +102,9 @@ class ExtractRequest(BaseModel):
     add_metrics: bool = True
     clean_geometries: bool = True
     filters: FilterParams = Field(default_factory=FilterParams)
+    hybrid_strategy: HybridStrategyType = "osm_priority"
+    overlap_threshold: float = Field(default=0.25, ge=0.05, le=0.95)
+    prefer_subdivided: bool = True
     max_tiles: int | None = Field(default=None, ge=1)
     use_cache: bool = True
 
@@ -104,11 +113,27 @@ class ReexportRequest(BaseModel):
     output_format: FormatType = "gpkg"
     target_crs: CRSType = "EPSG:4326"
     add_metrics: bool = True
+    export_source: ExportSourceType = "hybrid"
+    hybrid_strategy: HybridStrategyType = "osm_priority"
+    overlap_threshold: float = Field(default=0.25, ge=0.05, le=0.95)
+    prefer_subdivided: bool = True
     filters: FilterParams = Field(default_factory=FilterParams)
 
 
+class FetchOsmRequest(BaseModel):
+    hybrid_strategy: HybridStrategyType = "osm_priority"
+    overlap_threshold: float = Field(default=0.25, ge=0.05, le=0.95)
+    prefer_subdivided: bool = True
+
+
+class UrbanDensityRequest(BaseModel):
+    source: SourceViewType = "maxar"
+    floor_height_m: float = Field(default=3.0, ge=2.0, le=6.0)
+    default_floors: int = Field(default=1, ge=1, le=20)
+    cell_size_m: int = Field(default=100, ge=50, le=5000)
+
+
 def _bbox_to_polygon_geojson(bbox: list[str]) -> dict[str, Any]:
-    """Convert Nominatim boundingbox [south, north, west, east] to a GeoJSON Polygon."""
     south, north, west, east = [float(v) for v in bbox]
     return {
         "type": "Polygon",
@@ -126,6 +151,11 @@ def _bbox_to_polygon_geojson(bbox: list[str]) -> dict[str, Any]:
 
 def _resolve_job(job_id: str) -> dict[str, Any] | None:
     return active_jobs.get(job_id) or get_job(job_id)
+
+
+def _safe_name_from_job(job: dict[str, Any]) -> str:
+    raw = str(job.get("label") or job.get("country") or "aoi").lower()
+    return re.sub(r"[^a-z0-9_]+", "_", raw).strip("_") or "aoi"
 
 
 def _run_job(job_id: str, req: ExtractRequest, cancel_event: threading.Event) -> None:
@@ -151,6 +181,7 @@ def _run_job(job_id: str, req: ExtractRequest, cancel_event: threading.Event) ->
         result = run_extraction_pipeline(
             output_dir=OUTPUTS_DIR / job_id,
             output_format=req.output_format,
+            data_source=req.data_source,
             country=req.country,
             aoi_geojson=req.aoi_geojson,
             clip_mode=req.clip_mode,
@@ -158,6 +189,9 @@ def _run_job(job_id: str, req: ExtractRequest, cancel_event: threading.Event) ->
             add_metrics=req.add_metrics,
             clean_geometries=req.clean_geometries,
             filters=req.filters.model_dump(),
+            hybrid_strategy=req.hybrid_strategy,
+            overlap_threshold=req.overlap_threshold,
+            prefer_subdivided=req.prefer_subdivided,
             max_tiles=req.max_tiles,
             use_cache=req.use_cache,
             progress_callback=on_progress,
@@ -198,7 +232,6 @@ def api_countries():
 
 @app.get("/api/geocode")
 def api_geocode(q: str = Query(..., min_length=2)):
-    """Proxy location search to OpenStreetMap Nominatim with administrative polygon geometry."""
     try:
         resp = requests.get(
             NOMINATIM_URL,
@@ -243,7 +276,6 @@ def api_geocode(q: str = Query(..., min_length=2)):
 
 @app.post("/api/upload-aoi")
 async def api_upload_aoi(file: UploadFile = File(...)):
-    """Accept a GeoJSON, GeoPackage, KML, or zipped Shapefile and return a normalized EPSG:4326 AOI."""
     if not file.filename:
         raise HTTPException(status_code=400, detail="Missing filename.")
     content = await file.read()
@@ -257,7 +289,6 @@ async def api_upload_aoi(file: UploadFile = File(...)):
 
 @app.post("/api/quadkeys")
 def api_quadkeys(req: QuadkeysRequest):
-    """Return QuadKey grid GeoJSON and download/time estimates for a country or AOI."""
     if not req.country and not req.aoi_geojson:
         raise HTTPException(
             status_code=400, detail="Provide either 'country' or 'aoi_geojson'."
@@ -280,7 +311,6 @@ def api_cache_clear():
 
 @app.get("/api/jobs")
 def api_list_jobs(limit: int = Query(default=50, ge=1, le=200)):
-    """List persistent extraction history (merged with live in-progress jobs)."""
     persisted = list_jobs(limit=limit)
     by_id = {j["job_id"]: j for j in persisted}
     for jid, live in active_jobs.items():
@@ -312,6 +342,7 @@ def api_extract(req: ExtractRequest):
         "country": req.country,
         "has_aoi": req.aoi_geojson is not None,
         "aoi_geojson": req.aoi_geojson,
+        "data_source": req.data_source,
         "clip_mode": req.clip_mode,
         "output_format": req.output_format,
         "target_crs": req.target_crs,
@@ -352,9 +383,49 @@ def api_job_cancel(job_id: str):
     return {"status": "cancelling", "message": "Cancellation signal sent."}
 
 
+@app.post("/api/jobs/{job_id}/fetch-osm")
+def api_job_fetch_osm(job_id: str, req: FetchOsmRequest | None = None):
+    """Fetch OpenStreetMap buildings on demand for a Maxar-only job and build the Hybrid layer."""
+    job = _resolve_job(job_id)
+    if not job or job.get("status") != "completed" or not job.get("result"):
+        raise HTTPException(
+            status_code=400, detail="Only completed jobs can fetch OSM data."
+        )
+
+    opts = req or FetchOsmRequest()
+    old_res = job["result"]
+    utm_crs = old_res.get("utm_crs") or "EPSG:3857"
+    aoi_area_m2 = old_res.get("aoi_area_m2")
+
+    try:
+        osm_update = fetch_osm_for_existing_job(
+            output_dir=OUTPUTS_DIR / job_id,
+            aoi_geojson=job.get("aoi_geojson"),
+            clip_mode=job.get("clip_mode", "clip"),
+            clean_geometries=job.get("clean_geometries", True),
+            utm_crs=utm_crs,
+            aoi_area_m2=aoi_area_m2,
+            filters=job.get("filters"),
+            hybrid_strategy=opts.hybrid_strategy,
+            overlap_threshold=opts.overlap_threshold,
+            prefer_subdivided=opts.prefer_subdivided,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Falha ao obter OSM (Overpass): {exc}")
+
+    merged_result = {**old_res, **osm_update}
+    job["data_source"] = "both"
+    job["result"] = merged_result
+    job["logs"].append(f"[OSM] {osm_update['osm_message']}")
+    save_job(job)
+    return job
+
+
 @app.post("/api/jobs/{job_id}/reexport")
 def api_job_reexport(job_id: str, req: ReexportRequest):
-    """Apply new attribute filters, format, or CRS to a completed job without re-downloading tiles."""
+    """Apply new filters, hybrid rules, source selection (or all_layers GPKG), format, or CRS."""
     job = _resolve_job(job_id)
     if not job or job.get("status") != "completed" or not job.get("result"):
         raise HTTPException(
@@ -362,10 +433,7 @@ def api_job_reexport(job_id: str, req: ReexportRequest):
         )
 
     old_res = job["result"]
-    safe_name = (
-        re.sub(r"[^a-z0-9_]+", "_", (job.get("label") or job.get("country") or "aoi").lower()).strip("_")
-        or "aoi"
-    )
+    safe_name = _safe_name_from_job(job)
     utm_crs = old_res.get("utm_crs") or "EPSG:3857"
     aoi_area_m2 = old_res.get("aoi_area_m2")
 
@@ -379,30 +447,60 @@ def api_job_reexport(job_id: str, req: ReexportRequest):
             add_metrics=req.add_metrics,
             utm_crs=utm_crs,
             aoi_area_m2=aoi_area_m2,
+            export_source=req.export_source,
+            hybrid_strategy=req.hybrid_strategy,
+            overlap_threshold=req.overlap_threshold,
+            prefer_subdivided=req.prefer_subdivided,
+            aoi_geojson=job.get("aoi_geojson"),
         )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Re-export failed: {exc}")
 
-    # Preserve tile_count / cached_hits / removed_invalid_count from initial extraction
     merged_result = {**old_res, **new_res}
-    job["output_format"] = req.output_format
+    job["output_format"] = "gpkg" if req.export_source == "all_layers" else req.output_format
     job["target_crs"] = req.target_crs
     job["resolved_crs"] = new_res["resolved_crs"]
     job["add_metrics"] = req.add_metrics
     job["filters"] = req.filters.model_dump()
     job["result"] = merged_result
     job["logs"].append(
-        f"[RE-EXPORT] {new_res['feature_count']:,} footprints -> {req.output_format.upper()} ({new_res['resolved_crs']})"
+        f"[RE-EXPORT] {req.export_source.upper()} -> {job['output_format'].upper()} ({new_res['resolved_crs']})"
     )
     save_job(job)
     return job
 
 
+@app.get("/api/jobs/{job_id}/download-bundle")
+def api_job_download_bundle(
+    job_id: str,
+    target_crs: CRSType = Query(default="EPSG:4326"),
+):
+    """Generate and download a single multi-layer GeoPackage containing all available layers."""
+    job = _resolve_job(job_id)
+    if not job or job.get("status") != "completed" or not job.get("result"):
+        raise HTTPException(status_code=404, detail="Job not available")
+
+    res = job["result"]
+    try:
+        bundle_path, _, _ = export_multilayer_gpkg(
+            output_dir=OUTPUTS_DIR / job_id,
+            safe_name=_safe_name_from_job(job),
+            target_crs=target_crs,
+            utm_crs=res.get("utm_crs") or "EPSG:3857",
+            filters=job.get("filters"),
+            add_metrics=job.get("add_metrics", True),
+            aoi_geojson=job.get("aoi_geojson"),
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Falha ao gerar pacote GPKG: {exc}")
+
+    return FileResponse(bundle_path, filename=bundle_path.name)
+
+
 @app.delete("/api/jobs/{job_id}")
 def api_job_delete(job_id: str):
-    """Delete a job from persistent history and remove its output files from disk."""
     event = job_cancel_events.get(job_id)
     if event:
         event.set()
@@ -428,11 +526,29 @@ def api_job_status(job_id: str):
 
 
 @app.get("/api/jobs/{job_id}/preview")
-def api_job_preview(job_id: str):
+def api_job_preview(
+    job_id: str,
+    source: SourceViewType | None = Query(default=None),
+):
     job = _resolve_job(job_id)
     if not job or job.get("status") != "completed" or not job.get("result"):
         raise HTTPException(status_code=404, detail="Preview not available")
-    preview_file = Path(job["result"]["preview_file"])
+
+    res = job["result"]
+    if source is not None:
+        previews = res.get("previews") or {}
+        if source in previews:
+            p = Path(previews[source]["preview_file"])
+            if p.exists():
+                return FileResponse(p, media_type="application/geo+json")
+        # Legacy fallback for maxar
+        if source == "maxar":
+            p = Path(res["preview_file"])
+            if p.exists():
+                return FileResponse(p, media_type="application/geo+json")
+        raise HTTPException(status_code=404, detail=f"Preview for '{source}' not available")
+
+    preview_file = Path(res["preview_file"])
     if not preview_file.exists():
         raise HTTPException(status_code=404, detail="Preview file missing")
     return FileResponse(preview_file, media_type="application/geo+json")
@@ -451,7 +567,6 @@ def api_job_download(job_id: str):
 
 @app.post("/api/jobs/{job_id}/osm-compare")
 def api_job_osm_compare(job_id: str):
-    """Compare a completed job's footprints with OpenStreetMap buildings via Overpass API."""
     job = _resolve_job(job_id)
     if not job or job.get("status") != "completed":
         raise HTTPException(
@@ -472,7 +587,6 @@ def api_job_osm_compare(job_id: str):
 
 @app.get("/api/jobs/{job_id}/osm-missing-download")
 def api_job_osm_missing_download(job_id: str):
-    """Download GeoJSON containing only Maxar footprints missing from OpenStreetMap."""
     missing_file = OUTPUTS_DIR / job_id / "exports" / "missing_in_osm.geojson"
     if not missing_file.exists():
         raise HTTPException(
@@ -485,15 +599,8 @@ def api_job_osm_missing_download(job_id: str):
     )
 
 
-class UrbanDensityRequest(BaseModel):
-    floor_height_m: float = Field(default=3.0, ge=2.0, le=6.0)
-    default_floors: int = Field(default=1, ge=1, le=20)
-    cell_size_m: int = Field(default=100, ge=50, le=5000)
-
-
 @app.post("/api/jobs/{job_id}/urban-density")
 def api_job_urban_density(job_id: str, req: UrbanDensityRequest):
-    """Run preliminary urban density & morphology analysis and generate a UTM metric grid."""
     job = _resolve_job(job_id)
     if not job or job.get("status") != "completed" or not job.get("result"):
         raise HTTPException(
@@ -502,6 +609,7 @@ def api_job_urban_density(job_id: str, req: UrbanDensityRequest):
     try:
         return compute_urban_density(
             output_dir=OUTPUTS_DIR / job_id,
+            source=req.source,
             aoi_geojson=job.get("aoi_geojson"),
             filters=job.get("filters"),
             utm_crs=job["result"].get("utm_crs"),
@@ -522,7 +630,6 @@ def api_job_urban_density_download(
     job_id: str,
     fmt: Literal["gpkg", "geojson", "csv"] = Query(default="gpkg"),
 ):
-    """Download the urban density spatial grid (.gpkg/.geojson) or summary report (.csv)."""
     file_map = {
         "gpkg": ("urban_density_grid.gpkg", f"{job_id}_densidade_urbana.gpkg"),
         "geojson": ("urban_density_grid.geojson", f"{job_id}_densidade_urbana.geojson"),

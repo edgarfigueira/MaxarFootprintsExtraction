@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Maxar Footprints Extraction — 3D GIS &amp; Urban Studio</title>
+  <title>Maxar + OSM Footprints — 3D GIS &amp; Urban Studio</title>
   <link rel="icon" href="/favicon.ico" type="image/svg+xml" />
   <link
     rel="stylesheet"
@@ -19,8 +19,8 @@
         <div class="brand-left">
           <div class="brand-icon">◈</div>
           <div>
-            <h1>Maxar Footprints</h1>
-            <p>3D GIS &amp; Urban Studio • v3.1</p>
+            <h1>Maxar + OSM Studio</h1>
+            <p>Dual-Source 3D GIS &amp; Urban • v4.0</p>
           </div>
         </div>
         <div class="brand-actions">
@@ -125,7 +125,7 @@
         <section id="panel-country" class="panel hidden">
           <div class="label-row">
             <label for="country-search">País / Região</label>
-            <button type="button" class="help-tip" data-tip="Extrai diretamente do índice global da Microsoft. Para países inteiros o volume pode exceder centenas de MB; usa o Limite de Tiles ou o modo AOI para extrações rápidas.">?</button>
+            <button type="button" class="help-tip" data-tip="Extrai diretamente do índice global Microsoft/Maxar. Para países inteiros o modo OSM é desativado automaticamente devido ao limite da Overpass API.">?</button>
           </div>
           <input
             id="country-search"
@@ -188,7 +188,7 @@
               <div class="panel-row-between">
                 <div class="label-row">
                   <label for="f-min-conf">Confiança Mínima</label>
-                  <button type="button" class="help-tip" data-tip="Probabilidade média (0–100%) atribuída pela rede neuronal de deteção da Microsoft. Registos antigos sem score têm valor -1.">?</button>
+                  <button type="button" class="help-tip" data-tip="Probabilidade média (0–100%) atribuída pela rede neuronal de deteção da Microsoft. Edifícios OSM têm confiança 100%.">?</button>
                 </div>
                 <span id="f-min-conf-val" class="hint-strong">0%</span>
               </div>
@@ -217,13 +217,23 @@
           </div>
         </details>
 
-        <!-- Export, CRS & Processing Options -->
+        <!-- Data Source, Export, CRS & Processing Options -->
         <section id="panel-export" class="panel">
-          <div class="grid-2">
+          <div class="label-row">
+            <label for="data-source-select">Fonte de Dados</label>
+            <button type="button" class="help-tip" data-tip="• Misto (Maxar + OSM): preserva AMBAS as camadas originais intactas + gera fusão inteligente. Se a Overpass falhar ou a área for grande, prossegue automaticamente com Só Maxar!&#10;• Só Maxar: extrai apenas do dataset Microsoft/Maxar (mais rápido).&#10;• Só OSM: extrai apenas do OpenStreetMap (requer AOI ≤ ~20 km).">?</button>
+          </div>
+          <select id="data-source-select">
+            <option value="both" selected>Misto — Preservar Maxar + OSM (Recomendado)</option>
+            <option value="maxar">Só Maxar / Microsoft ML</option>
+            <option value="osm">Só OpenStreetMap (Overpass)</option>
+          </select>
+
+          <div class="grid-2 mt">
             <div>
               <div class="label-row">
                 <label for="format-select">Formato</label>
-                <button type="button" class="help-tip" data-tip="• GeoPackage (.gpkg): padrão QGIS sem limites de tamanho.&#10;• GeoParquet (.parquet): ultracompacto para análise/DuckDB.&#10;• Shapefile (.zip): compatibilidade ArcGIS/legado.&#10;• GeoJSON (.geojson): web/APIs.&#10;• KML (.kml): Google Earth (WGS84).&#10;• CSV+WKT (.csv): Excel/Power BI.">?</button>
+                <button type="button" class="help-tip" data-tip="• GeoPackage (.gpkg): no modo Misto inclui todas as camadas (Maxar, OSM, Misto, AOI) no mesmo ficheiro QGIS!&#10;• GeoParquet (.parquet): ultracompacto.&#10;• Shapefile (.zip), GeoJSON, KML, CSV+WKT.">?</button>
               </div>
               <select id="format-select">
                 <option value="gpkg" selected>GeoPackage (.gpkg)</option>
@@ -253,7 +263,7 @@
               <input id="opt-add-metrics" type="checkbox" checked />
               <span>Adicionar <code>area_m2</code>, <code>perimeter_m</code>, centroides</span>
             </label>
-            <button type="button" class="help-tip" data-tip="Calcula automaticamente área (m²) e perímetro (m) na projeção UTM métrica local e adiciona coordenadas de centroide WGS84 ao ficheiro exportado.">?</button>
+            <button type="button" class="help-tip" data-tip="Calcula área (m²) e perímetro (m) na projeção UTM métrica local e adiciona coordenadas de centroide WGS84 ao ficheiro exportado.">?</button>
           </div>
 
           <div class="label-row">
@@ -261,7 +271,7 @@
               <input id="opt-clean-geom" type="checkbox" checked />
               <span>Limpeza geométrica (<code>make_valid</code> &amp; dedup)</span>
             </label>
-            <button type="button" class="help-tip" data-tip="Corrige polígonos auto-intersetados com shapely.make_valid, descarta artefactos não poligonais e remove geometrias duplicadas exatas.">?</button>
+            <button type="button" class="help-tip" data-tip="Corrige polígonos auto-intersetados com shapely.make_valid, suporta pátios interiores (anéis inner) do OSM e remove duplicados exatos.">?</button>
           </div>
 
           <div class="cache-row mt">
@@ -318,12 +328,13 @@
         <div id="analysis-empty" class="panel empty-state">
           <p>Nenhuma extração selecionada.</p>
           <span class="hint">
-            Executa uma extração ou abre uma entrada no separador <b>Histórico</b> para ver estatísticas métricas, densidade urbanística preliminar, 3D, histogramas e comparação OSM.
+            Executa uma extração ou abre uma entrada no separador <b>Histórico</b> para alternar entre <b>Maxar</b>, <b>OSM</b>, <b>Ambos</b> e <b>Misto</b>, analisar densidade urbanística e usar a cortina Maxar vs OSM.
           </span>
         </div>
 
         <div id="analysis-content" class="hidden analysis-stack">
-          <section class="panel">
+          <!-- Source Switcher & Side-by-Side Comparison -->
+          <section id="panel-source-switcher" class="panel">
             <div class="panel-row-between">
               <div>
                 <div id="an-title" class="an-title">—</div>
@@ -332,6 +343,83 @@
               <span id="an-utm-badge" class="badge">UTM</span>
             </div>
 
+            <div class="label-row mt">
+              <label>Camada Ativa na Análise &amp; Mapa</label>
+              <button type="button" class="help-tip" data-tip="Alterna em tempo real entre:&#10;• Maxar: só dataset Microsoft/Maxar.&#10;• OSM: só OpenStreetMap (com pisos reais e tipologias).&#10;• Ambos: sobrepõe Maxar (azul) + OSM (verde) no mapa e mostra tabela comparativa.&#10;• Misto: fusão inteligente configurável sem duplicados.">?</button>
+            </div>
+            <div class="source-tabs" role="tablist">
+              <button class="src-tab" data-src="maxar" type="button">Maxar <span id="cnt-maxar" class="src-cnt"></span></button>
+              <button class="src-tab" data-src="osm" type="button">OSM <span id="cnt-osm" class="src-cnt"></span></button>
+              <button class="src-tab" data-src="both" type="button">Ambos</button>
+              <button class="src-tab" data-src="hybrid" type="button">Misto <span id="cnt-hybrid" class="src-cnt"></span></button>
+            </div>
+
+            <!-- Fallback banner when OSM is missing (lets user fetch OSM later!) -->
+            <div id="osm-missing-banner" class="osm-fallback-box hidden">
+              <div id="osm-fallback-msg" class="hint">
+                OpenStreetMap ainda não foi carregado para esta extração.
+              </div>
+              <button id="fetch-osm-later-btn" class="btn-secondary mt" type="button">
+                + Carregar OSM para esta AOI
+              </button>
+            </div>
+
+            <!-- Side-by-Side Comparison Table (when both Maxar & OSM exist) -->
+            <div id="compare-table-box" class="compare-box hidden">
+              <div class="panel-row-between">
+                <label>Comparação Direta (Maxar vs OSM)</label>
+                <button id="quick-swipe-dual-btn" class="btn-link" type="button">
+                  Abrir Cortina Maxar vs OSM ⇄
+                </button>
+              </div>
+              <table class="compare-table">
+                <thead>
+                  <tr>
+                    <th>Indicador</th>
+                    <th>Maxar</th>
+                    <th>OSM</th>
+                    <th>Δ%</th>
+                  </tr>
+                </thead>
+                <tbody id="compare-table-body"></tbody>
+              </table>
+            </div>
+
+            <!-- Hybrid Conflation Rules (when both Maxar & OSM exist) -->
+            <details id="hybrid-rules-box" class="collapsible-mini hidden">
+              <summary>
+                <span>Regras da Fusão Mista</span>
+                <button type="button" class="help-tip" data-tip="Configura como o Misto combina Maxar e OSM:&#10;• Prioridade OSM: mantém geometrias OSM + tapa lacunas com Maxar + herda alturas Maxar.&#10;• Prioridade Maxar: mantém geometrias Maxar + enriquece com pisos/uso OSM + tapa lacunas OSM.&#10;• Subdividir quarteirões: se 1 polígono OSM englobar ≥3 edifícios Maxar, prefere a subdivisão detalhada.">?</button>
+              </summary>
+              <div class="collapsible-mini-body">
+                <div id="hybrid-meta-summary" class="hint"></div>
+                <div class="grid-2 mt">
+                  <div>
+                    <label for="hyb-strategy">Prioridade</label>
+                    <select id="hyb-strategy">
+                      <option value="osm_priority" selected>OSM Prioritário</option>
+                      <option value="maxar_priority">Maxar Prioritário</option>
+                    </select>
+                  </div>
+                  <div>
+                    <div class="panel-row-between">
+                      <label for="hyb-overlap">Sobreposição</label>
+                      <span id="hyb-overlap-val" class="hint-strong">25%</span>
+                    </div>
+                    <input id="hyb-overlap" type="range" min="10" max="80" step="5" value="25" />
+                  </div>
+                </div>
+                <label class="checkbox-inline mt">
+                  <input id="hyb-subdivide" type="checkbox" checked />
+                  <span>Preferir subdivisão detalhada (quarteirões OSM com ≥3 edif. Maxar)</span>
+                </label>
+                <button id="hyb-recalc-btn" class="btn-secondary mt" type="button">
+                  Recalcular Fusão Mista
+                </button>
+              </div>
+            </details>
+
+            <!-- Active Source KPIs -->
             <div class="kpi-grid mt">
               <div class="kpi-card">
                 <span class="kpi-label">Edifícios</span>
@@ -359,7 +447,7 @@
                 <span id="kpi-max-height" class="kpi-sub"></span>
               </div>
               <div class="kpi-card">
-                <span class="kpi-label">Confiança Média</span>
+                <span class="kpi-label">Confiança / Pisos</span>
                 <strong id="kpi-mean-conf">—</strong>
                 <span id="kpi-conf-cov" class="kpi-sub"></span>
               </div>
@@ -371,30 +459,30 @@
             <div class="panel-row-between">
               <div class="label-row">
                 <label>Densidade Urbanística Preliminar</label>
-                <button type="button" class="help-tip" data-tip="Estima indicadores urbanísticos (alinhados com PDM/RJIGT): Índice de Ocupação (Io), Índice de Utilização/FAR (Iu), Área Bruta de Construção (ABC), volume, perfil morfológico e grelha espacial métrica em UTM.">?</button>
+                <button type="button" class="help-tip" data-tip="Calcula indicadores PDM sobre a fonte ativa (Maxar, OSM ou Misto): Índice de Ocupação (Io), Índice de Utilização/FAR (Iu), ABC, volume, perfil morfológico e grelha espacial UTM. Quando existem pisos reais no OSM (building:levels), eles têm prioridade sobre a estimativa por altura!">?</button>
               </div>
-              <span class="badge">PDM / UTM</span>
+              <span id="urban-source-badge" class="badge">MAXAR</span>
             </div>
 
             <div class="grid-3 mt">
               <div>
                 <div class="label-row">
                   <label for="urb-floor-h">Pé-dir. (m)</label>
-                  <button type="button" class="help-tip" data-tip="Altura média assumida por piso (normalmente 3.0 m em habitação/serviços) para estimar o número de pisos a partir da altura de satélite.">?</button>
+                  <button type="button" class="help-tip" data-tip="Altura média assumida por piso (normalmente 3.0 m) quando não existe tag building:levels do OSM.">?</button>
                 </div>
                 <input id="urb-floor-h" type="number" min="2" max="6" step="0.1" value="3.0" />
               </div>
               <div>
                 <div class="label-row">
                   <label for="urb-def-floors">Pisos om.</label>
-                  <button type="button" class="help-tip" data-tip="Número de pisos assumido por omissão nos edifícios em que o dataset não tem altura estimada (height = -1).">?</button>
+                  <button type="button" class="help-tip" data-tip="Número de pisos assumido por omissão nos edifícios sem pisos OSM nem altura de satélite.">?</button>
                 </div>
                 <input id="urb-def-floors" type="number" min="1" max="15" step="1" value="1" />
               </div>
               <div>
                 <div class="label-row">
                   <label for="urb-cell-size">Grelha</label>
-                  <button type="button" class="help-tip" data-tip="Resolução espacial das células métricas em UTM. 100×100 m equivale exatamente a 1 hectare (1 ha). Áreas muito grandes ajustam automaticamente para manter fluidez.">?</button>
+                  <button type="button" class="help-tip" data-tip="Resolução espacial das células métricas em UTM. 100×100 m equivale exatamente a 1 hectare (1 ha).">?</button>
                 </div>
                 <select id="urb-cell-size">
                   <option value="100" selected>100m (1 ha)</option>
@@ -472,13 +560,13 @@
           <section class="panel">
             <div class="panel-row-between">
               <div class="label-row">
-                <label>Comparação com OpenStreetMap</label>
-                <button type="button" class="help-tip" data-tip="Consulta a Overpass API para os edifícios existentes no OpenStreetMap na mesma área e cruza espacialmente com os footprints Maxar, destacando a vermelho os edifícios ainda não mapeados no OSM. Recomendado para áreas até ~15 km.">?</button>
+                <label>Gap Analysis (Edifícios em falta no OSM)</label>
+                <button type="button" class="help-tip" data-tip="Cruza os edifícios Maxar com o OpenStreetMap (reutilizando o OSM já descarregado ou consultando a Overpass) e destaca a vermelho os edifícios ainda não mapeados no OSM.">?</button>
               </div>
-              <span class="badge">Gap Analysis</span>
+              <span class="badge">OSM Gap</span>
             </div>
             <button id="osm-compare-btn" class="btn-secondary mt" type="button">
-              Comparar com OSM (Overpass)
+              Detetar Edifícios em Falta no OSM
             </button>
             <div id="osm-status-msg" class="hint"></div>
 
@@ -497,7 +585,7 @@
               </div>
               <label class="checkbox-inline mt">
                 <input id="toggle-osm-layer" type="checkbox" checked />
-                <span>Mostrar contornos OSM existentes (<span id="osm-raw-count">0</span>)</span>
+                <span>Mostrar contornos OSM (<span id="osm-raw-count">0</span>)</span>
               </label>
               <a id="osm-missing-download" class="btn-download mt" href="#" download>
                 Descarregar só em falta (.geojson)
@@ -514,11 +602,11 @@
             <div id="hist-height" class="histogram"></div>
           </section>
 
-          <!-- Post-Extraction Filters & Instant Re-export -->
+          <!-- Post-Extraction Filters, Single/Multi-Layer Export -->
           <section class="panel">
             <div class="label-row">
-              <label>Refinar Filtros &amp; Re-exportar</label>
-              <button type="button" class="help-tip" data-tip="Aplica novos filtros, formato ou CRS diretamente sobre o ficheiro master.parquet local desta extração — instantâneo e sem voltar a descarregar tiles da Microsoft.">?</button>
+              <label>Refinar Filtros &amp; Exportação GIS</label>
+              <button type="button" class="help-tip" data-tip="Aplica novos filtros e exporta a camada escolhida OU um único GeoPackage (.gpkg) multi-camada contendo maxar_footprints, osm_buildings, hybrid_merged, urban_density_grid e aoi_boundary pronto a abrir no QGIS!">?</button>
             </div>
 
             <div class="grid-2">
@@ -560,6 +648,16 @@
               <span>Incluir sem confiança (-1)</span>
             </label>
 
+            <div class="mt">
+              <label for="re-export-source">Camada a Exportar</label>
+              <select id="re-export-source">
+                <option value="all_layers" selected>Todas as camadas — Pacote Multi-camada (.gpkg)</option>
+                <option value="hybrid">Só Misto (Fusão Inteligente)</option>
+                <option value="maxar">Só Maxar / Microsoft ML</option>
+                <option value="osm">Só OpenStreetMap (OSM)</option>
+              </select>
+            </div>
+
             <div class="grid-2 mt">
               <div>
                 <label for="re-format">Formato</label>
@@ -596,6 +694,9 @@
                 Descarregar
               </a>
             </div>
+            <a id="bundle-download-btn" class="btn-bundle mt" href="#" download>
+              📦 Baixar Pacote .GPKG Completo (Todas as Camadas)
+            </a>
             <div id="reexport-msg" class="hint"></div>
           </section>
         </div>
@@ -606,7 +707,7 @@
         <div class="panel-row-between">
           <div class="label-row">
             <label>Extrações Guardadas (SQLite)</label>
-            <button type="button" class="help-tip" data-tip="Todas as extrações ficam registadas em outputs/history.db e mantêm-se mesmo após reiniciar o servidor. Podes reabrir no mapa, analisar densidade, re-exportar ou apagar.">?</button>
+            <button type="button" class="help-tip" data-tip="Todas as extrações ficam registadas em outputs/history.db preservando Maxar e OSM separadamente. Podes reabrir, comparar, analisar densidade ou exportar para QGIS.">?</button>
           </div>
           <button id="refresh-history-btn" class="btn-link" type="button">
             Atualizar
@@ -625,9 +726,9 @@
 
       <!-- Swipe Curtain Divider -->
       <div id="swipe-divider" class="swipe-divider hidden">
-        <div class="swipe-handle" title="Arrasta para comparar satélite vs footprints">⇄</div>
-        <span class="swipe-tag swipe-tag-left">Satélite Puro</span>
-        <span class="swipe-tag swipe-tag-right">Footprints</span>
+        <div class="swipe-handle" title="Arrasta para comparar">⇄</div>
+        <span id="swipe-tag-left" class="swipe-tag swipe-tag-left">OSM</span>
+        <span id="swipe-tag-right" class="swipe-tag swipe-tag-right">Maxar</span>
       </div>
 
       <!-- Floating Drawing / Measuring Status Banner -->
@@ -640,12 +741,16 @@
       <!-- Top-Right Map Toolbar -->
       <div id="map-toolbar" class="map-overlay-top">
         <div class="toolbar-group">
-          <button id="btn-toggle-3d" class="btn-chip" type="button" data-tip="Alterna entre vista 2D plana e extrusão 3D com base na altura estimada dos edifícios.">
+          <button id="btn-toggle-3d" class="btn-chip" type="button" data-tip="Alterna entre vista 2D plana e extrusão 3D com base nos pisos reais OSM ou altura estimada Maxar.">
             3D
           </button>
-          <button id="btn-toggle-swipe" class="btn-chip" type="button" data-tip="Ativa uma cortina deslizante: Satélite puro à esquerda vs Footprints 2D/3D à direita.">
+          <button id="btn-toggle-swipe" class="btn-chip" type="button" data-tip="Cortina deslizante interativa: compara Maxar vs OSM lado a lado (em 2D ou 3D!) ou Satélite Puro vs Footprints.">
             Cortina
           </button>
+          <select id="swipe-mode-select" class="swipe-mode-select hidden" title="Modo da Cortina">
+            <option value="maxar_vs_osm" selected>OSM ⇄ Maxar</option>
+            <option value="sat_vs_active">Satélite ⇄ Ativo</option>
+          </select>
           <button id="btn-measure-dist" class="btn-chip" type="button" data-tip="Mede distâncias geodésicas reais (m / km) clicando em pontos no mapa.">
             📏 Dist.
           </button>
@@ -658,6 +763,7 @@
           <label for="color-by-select">Cor:</label>
           <select id="color-by-select">
             <option value="uniform" selected>Uniforme</option>
+            <option value="source">Fonte (OSM/Maxar)</option>
             <option value="height">Altura (m)</option>
             <option value="area">Área (m²)</option>
             <option value="confidence">Confiança (%)</option>
@@ -692,7 +798,7 @@
         <span id="tutorial-step-badge" class="badge">Passo 1 de 6</span>
         <button id="tutorial-skip-btn" class="btn-link" type="button">Saltar tutorial</button>
       </div>
-      <h2 id="tutorial-title">Bem-vindo ao Maxar Footprints Studio</h2>
+      <h2 id="tutorial-title">Bem-vindo ao Maxar + OSM Studio</h2>
       <div id="tutorial-body" class="tutorial-body"></div>
       <div class="tutorial-footer">
         <div id="tutorial-dots" class="tutorial-dots"></div>
@@ -708,48 +814,46 @@
   <div id="guide-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="modal-card">
       <div class="panel-row-between modal-header">
-        <h2>📖 Guia de Referência das Opções &amp; Fórmulas</h2>
+        <h2>📖 Guia de Referência das Opções &amp; Fórmulas (v4.0)</h2>
         <button id="close-guide-btn" class="btn-secondary" type="button">✕ Fechar</button>
       </div>
       <div class="modal-body">
         <section>
-          <h3>1. Seleção de Área (AOI) &amp; Recorte Espacial</h3>
+          <h3>1. Modelo Dual Não-Destrutivo (Maxar + OpenStreetMap)</h3>
           <ul>
-            <li><b>Pesquisar Local (Nominatim):</b> obtém automaticamente o limite administrativo oficial (freguesia, concelho, cidade) a partir do OpenStreetMap.</li>
-            <li><b>Desenho no Mapa:</b> cria um <i>Retângulo</i> (2 cliques) ou <i>Polígono</i> (clica vértices + duplo clique/Enter).</li>
-            <li><b>Upload de Limite:</b> aceita <code>.geojson</code>, <code>.gpkg</code>, <code>.kml</code> e <code>.zip</code> (Shapefile), reprojetando automaticamente para WGS84.</li>
-            <li><b>Clip vs Intersects vs Centroid:</b> <i>Clip</i> recorta exatamente na fronteira (ideal para cálculos de área/densidade); <i>Intersects</i> mantém edifícios inteiros que toquem o limite; <i>Centroid</i> mantém apenas edifícios com centro geométrico dentro da AOI.</li>
+            <li><b>Preservação total:</b> ao extrair uma AOI em modo <b>Misto</b>, a app guarda separadamente <code>maxar_master.parquet</code> e <code>osm_master.parquet</code>. Se o OSM falhar ou a área exceder o limite da Overpass (~20 km), a extração continua normalmente com Só Maxar e podes carregar o OSM mais tarde na aba <b>Análise</b>.</li>
+            <li><b>Alternar na Análise:</b> escolhe livremente entre <b>Maxar</b>, <b>OSM</b>, <b>Ambos</b> (sobrepostos + tabela comparativa Δ%) e <b>Misto</b> (fusão inteligente).</li>
+            <li><b>Fusão Inteligente:</b> podes escolher <i>OSM Prioritário</i> (tapa lacunas com Maxar + herda alturas satélite) ou <i>Maxar Prioritário</i> (enriquece Maxar com pisos/uso do OSM), ajustar o limiar de sobreposição (%) e ativar a deteção de quarteirões OSM onde a Maxar tem ≥3 edifícios individuais.</li>
+            <li><b>Pacote GeoPackage Multi-Camada:</b> exporta um único <code>.gpkg</code> contendo <code>maxar_footprints</code>, <code>osm_buildings</code>, <code>hybrid_merged</code>, <code>urban_density_grid</code> e <code>aoi_boundary</code> — pronto para abrir organizado no QGIS.</li>
           </ul>
         </section>
 
         <section>
-          <h3>2. Filtros, Limpeza &amp; Formatos GIS</h3>
+          <h3>2. Seleção de Área (AOI) &amp; Recorte Espacial</h3>
           <ul>
-            <li><b>Filtros de Atributos:</b> elimina ruído (ex: área &lt; 15 m²), filtra por confiança da rede neuronal ou altura estimada. Podes refinar estes filtros depois da extração na aba <b>Análise</b> sem voltar a descarregar.</li>
-            <li><b>Sistemas de Coordenadas (CRS):</b> <code>EPSG:4326</code> (WGS84), <code>EPSG:3763</code> (ETRS89 / PT-TM06 para Portugal Continental), <code>UTM Automático</code> (zona métrica local) e <code>EPSG:3857</code> (Web Mercator).</li>
-            <li><b>Formatos:</b> <code>.gpkg</code> (recomendado para QGIS), <code>.parquet</code> (GeoParquet rápido/compacto), <code>.shp.zip</code> (Shapefile), <code>.geojson</code>, <code>.kml</code> (Google Earth) e <code>.csv</code> (com geometria WKT).</li>
+            <li><b>Nominatim / Desenho / Upload:</b> pesquisa limites administrativos, desenha retângulo/polígono ou carrega <code>.geojson</code>, <code>.gpkg</code>, <code>.kml</code>, <code>.shp.zip</code>.</li>
+            <li><b>Clip vs Intersects vs Centroid:</b> <i>Clip</i> recorta exatamente na fronteira (ideal para I<sub>o</sub>/I<sub>u</sub>); <i>Intersects</i> mantém edifícios inteiros que toquem o limite; <i>Centroid</i> inclui apenas edifícios com centroide dentro da AOI.</li>
+            <li><b>Pátios interiores OSM:</b> relações multipolígono OSM têm os anéis <code>inner</code> subtraídos automaticamente para cálculo rigoroso de área implantada.</li>
           </ul>
         </section>
 
         <section>
-          <h3>3. Análise de Densidade Urbanística Preliminar</h3>
+          <h3>3. Análise de Densidade Urbanística Preliminar (PDM / UTM)</h3>
           <ul>
-            <li><b>Índice de Ocupação (I<sub>o</sub>):</b> <code>Área Implantação Total / Área da AOI</code> (em % e decimal).</li>
-            <li><b>Pisos Estimados:</b> <code>max(1, round(altura / pé-direito))</code>. Nos edifícios sem altura por satélite (<code>height = -1</code>), aplica-se o valor configurado em <i>Pisos p/ omissão</i>.</li>
-            <li><b>Área Bruta de Construção (ABC):</b> <code>∑ (Área Edifício × Pisos Estimados)</code>.</li>
-            <li><b>Índice de Utilização (I<sub>u</sub> / FAR):</b> <code>ABC Total / Área da AOI</code>.</li>
-            <li><b>Classificação Preliminar:</b> <i>Rural/Disperso</i> (I<sub>o</sub>&lt;5%, I<sub>u</sub>&lt;0.10), <i>Baixa</i> (I<sub>o</sub>&lt;15%, I<sub>u</sub>&lt;0.35), <i>Média</i> (I<sub>o</sub>&lt;35%, I<sub>u</sub>&lt;1.0) e <i>Alta/Consolidado</i> (restantes).</li>
-            <li><b>Grelha Espacial UTM:</b> agrega todos os indicadores em células métricas (100×100 m = 1 ha, 250 m ou 500 m) exportáveis em <code>.gpkg</code>, <code>.geojson</code> e <code>.csv</code>.</li>
+            <li><b>Índice de Ocupação (I<sub>o</sub>):</b> <code>Área Implantação Total / Área da AOI</code>.</li>
+            <li><b>Prioridade de Pisos:</b> 1.º <code>building:levels</code> reais do OSM → 2.º <code>round(altura / pé-direito)</code> da Maxar → 3.º <i>Pisos por omissão</i>.</li>
+            <li><b>Área Bruta de Construção (ABC):</b> <code>∑ (Área Edifício × Pisos)</code>; <b>Índice de Utilização (I<sub>u</sub> / FAR):</b> <code>ABC / Área da AOI</code>.</li>
+            <li><b>Grelha Espacial UTM:</b> células de 100×100 m (1 ha), 250 m ou 500 m exportáveis em <code>.gpkg</code>, <code>.geojson</code> e <code>.csv</code>.</li>
           </ul>
-          <p class="hint mt"><i>Nota de rigor:</i> Trata-se de uma estimativa preliminar baseada em deteção por satélite; não substitui levantamentos topográficos, cadastro predial ou regulamentos municipais (PDM).</p>
+          <p class="hint mt"><i>Nota de rigor:</i> Estimativa preliminar de apoio ao diagnóstico urbanístico; não substitui cadastro predial, levantamentos topográficos ou regulamentos municipais (PDM).</p>
         </section>
 
         <section>
-          <h3>4. Mapa 3D WebGL, Cortina &amp; OpenStreetMap Gap</h3>
+          <h3>4. Mapa 3D WebGL &amp; Cortina Maxar vs OSM</h3>
           <ul>
-            <li><b>3D:</b> extrude os edifícios pela altura estimada (arrasta com botão direito ou Ctrl+arrastar para rodar/inclinar a câmara).</li>
-            <li><b>Cortina:</b> compara imagem de satélite pura à esquerda com os footprints 2D/3D à direita.</li>
-            <li><b>OSM Gap Analysis:</b> consulta a Overpass API para identificar a vermelho edifícios detetados por satélite ainda não mapeados no OpenStreetMap, permitindo descarregar <code>missing_in_osm.geojson</code>.</li>
+            <li><b>Cortina <code>OSM ⇄ Maxar</code>:</b> compara diretamente os edifícios do OpenStreetMap à esquerda contra os edifícios Maxar à direita (em 2D ou 3D!), ajudando a avaliar em segundos qual fonte é mais rigorosa na tua zona de estudo.</li>
+            <li><b>Cortina <code>Satélite ⇄ Ativo</code>:</b> compara imagem de satélite pura contra a camada selecionada.</li>
+            <li><b>Medição &amp; Cor:</b> mede distâncias/áreas reais e colore por <i>Fonte (OSM/Maxar)</i>, <i>Altura</i>, <i>Área</i>, <i>Confiança</i> ou <i>OSM Gap</i>.</li>
           </ul>
         </section>
       </div>

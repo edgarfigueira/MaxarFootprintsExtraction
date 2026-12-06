@@ -1,36 +1,25 @@
-# MaxarFootprintsExtraction
+# MaxarFootprintsExtraction (Maxar + OSM 3D GIS & Urban Studio)
 
-Web application and 3D WebGL GIS & Urban Analysis studio for extracting, clipping, filtering, analyzing urban density, comparing with OpenStreetMap, and exporting building footprints from Microsoft's [GlobalMLBuildingFootprints](https://github.com/microsoft/GlobalMLBuildingFootprints) dataset.
+Web application and 3D WebGL GIS studio with a **Dual-Source Non-Destructive Architecture** combining Microsoft's [GlobalMLBuildingFootprints](https://github.com/microsoft/GlobalMLBuildingFootprints) (Maxar/Vexcel/Airbus/IGN) and **OpenStreetMap** (Overpass API).
 
-## Features (v3.1)
+## Features (v4.0 — Dual-Source Maxar + OSM)
 
-### Phase 1 — Spatial Selection & Fast Pipeline
-- **Area of Interest (AOI)**: Draw rectangles or polygons natively on the MapLibre WebGL map, search administrative boundaries via Nominatim/OSM, or upload `.geojson`, `.gpkg`, `.kml`, or `.shp.zip`.
-- **Interactive QuadKey Grid**: Preview intersecting tiles on the map with size/time estimates and local cache indicators before downloading.
-- **Spatial Clipping Modes**: Exact polygon clip (`clip`), touching buildings (`intersects`), or centroid inside AOI (`centroid`).
-- **Parallel Downloads + Disk Tile Cache + Cancellation**: Downloads up to 4 tiles concurrently, caches `.csv.gz` tiles in `cache/tiles/`, and supports clean task cancellation.
+### Dual-Source Non-Destructive Pipeline
+- **Preserves Both Sources**: Extracting an Area of Interest (AOI) in **Misto (`both`)** mode stores full `maxar_master.parquet` and `osm_master.parquet` independently, plus a configurable `hybrid_master.parquet`.
+- **Graceful OSM Fallback**: If the Overpass API is temporarily unavailable or the AOI is too large (> ~20 km), extraction continues seamlessly with Maxar only — and OSM can be loaded later from the **Análise** tab (`+ Carregar OSM para esta AOI`).
+- **Real-Time Source Switcher**: Switch instantly between **Maxar**, **OSM**, **Ambos** (overlay + side-by-side Δ% comparison table), and **Misto** (configurable smart conflation).
+- **Configurable Smart Conflation**:
+  - Choose `OSM Prioritário` (gap-fill with Maxar + inherit satellite heights) or `Maxar Prioritário` (enrich with OSM `building:levels`, `building` type, `name`).
+  - Adjustable metric overlap threshold (`10%–80%`).
+  - Optional **block subdivision detector**: prefers individual Maxar buildings when a single OSM polygon aggregates ≥ 3 distinct buildings.
+  - Full **OSM multipolygon courtyard (`inner` ring)** subtraction.
+- **Multi-Layer GeoPackage (`.gpkg`) Bundle**: Export a single QGIS-ready `.gpkg` containing `maxar_footprints`, `osm_buildings`, `hybrid_merged`, `urban_density_grid`, and `aoi_boundary`, or export any single source across 6 formats (`.gpkg`, `.parquet`, `.shp.zip`, `.geojson`, `.kml`, `.csv`) and 4 CRSs (`EPSG:4326`, `EPSG:3763`, `utm_auto`, `EPSG:3857`).
 
-### Phase 2 — GIS Analysis, Metrics, Multi-CRS & Persistent History
-- **Local UTM Metric Enrichment**: Automatically estimates the local UTM zone to compute accurate `area_m2`, `perimeter_m`, `centroid_lat`, and `centroid_lon` columns plus AOI building coverage (`%`).
-- **Attribute Filters (Before & After Extraction)**: Filter by area ($m^2$), confidence score, and height ($m$).
-- **Metric Statistics & Mini Histograms**: Interactive KPI cards and Area/Height distribution histograms.
-- **Geometry Cleaning**: Optional `make_valid` repair and exact WKB deduplication.
-- **Multi-CRS & Modern Formats**: Export in `EPSG:4326`, `EPSG:3763` (PT-TM06/ETRS89), `EPSG:3857`, or `UTM Automatic` across **GeoPackage (`.gpkg`)**, **GeoJSON (`.geojson`)**, **ESRI Shapefile (`.zip`)**, **GeoParquet (`.parquet`)**, **KML (`.kml`)**, and **CSV + WKT (`.csv`)**.
-- **Persistent History (SQLite) & Instant Re-export**: Extractions persist in `outputs/history.db` with a `master.parquet` cache for instant post-extraction re-filtering and re-export.
-
-### Phase 3 — 3D WebGL Visualization & OSM Gap Analysis
-- **MapLibre GL JS (WebGL) — Zero API Keys**: Fast GPU rendering (up to 50,000 footprints in preview) with API-key-free **Satellite (Esri World Imagery)** and **OpenStreetMap** basemaps.
-- **3D Building Extrusion**: Toggle `3D` to extrude footprints using the dataset's `height` attribute.
-- **Swipe / Split-Screen Curtain (`Cortina`)**: Drag a vertical divider to compare pure satellite imagery on the left against 2D/3D building footprints on the right.
-- **Geodesic Measurement Tools**: Measure real distances (`m`/`km`) and areas (`m²`/`ha`/`km²`) directly on the map.
-- **OpenStreetMap Gap Analysis (Overpass API)**: Highlight unmapped buildings in red, overlay OSM outlines, and download `missing_in_osm.geojson`.
-
-### Urban Density Analysis, Interactive Tutorial & Option Docs (v3.1)
-- **Preliminary Urban Density & Morphology Analysis (PDM / UTM)**:
-  - Calculates **Índice de Ocupação ($I_o$)**, **Índice de Utilização ($I_u$ / FAR)**, **Área Bruta de Construção (ABC)**, **edifícios/ha**, **volume ($m^3/\text{ha}$)**, morphological profile by footprint size, preliminary urban fabric class, and height reliability %.
-  - Generates a **metric spatial grid** (`100×100m = 1 ha`, `250m`, or `500m`) rendered on the map and exportable as `.gpkg` (UTM), `.geojson`, and summary `.csv`.
-- **Interactive Startup Tutorial**: Launches automatically each time the app starts with a 6-step spotlight walkthrough across all workflows (and replayable via `? Tutorial`).
-- **Built-in Option Documentation**: Contextual **`?`** tooltips on every technical control plus a full **📖 Guia** reference modal detailing formulas, formats, and coordinate systems.
+### 3D WebGL Visualization, Swipe & Urban Density
+- **MapLibre GL JS (WebGL) — Zero API Keys**: Satellite (Esri World Imagery) and OpenStreetMap basemaps, up to 50,000 footprints in preview, and 3D extrusion using real OSM `building:levels` or satellite `height`.
+- **Dual Swipe Curtain (`Cortina`)**: Compare **OSM ⇄ Maxar** side-by-side (in 2D or 3D!) or **Satélite ⇄ Ativo**.
+- **Preliminary Urban Density Analysis (PDM / UTM)**: Computes **I<sub>o</sub>**, **I<sub>u</sub> (FAR)**, **ABC**, buildings/ha, volume/ha, morphological profile, and a **1 ha / 250 m / 500 m UTM grid** for any source (`Maxar`, `OSM`, or `Misto`), prioritizing real OSM floor counts.
+- **Interactive Startup Tutorial & Built-in Docs**: Auto-launches a 6-step spotlight tutorial on every startup, with contextual `?` tooltips on every control and a full `📖 Guia` reference modal.
 
 ## Quick Start
 
@@ -46,6 +35,10 @@ Web application and 3D WebGL GIS & Urban Analysis studio for extracting, clippin
 
 3. **Open in your browser**:
    Navigate to `http://localhost:8000`.
+
+## Attribution
+- Building footprints ML dataset: Microsoft GlobalMLBuildingFootprints (CDLA-Permissive-2.0).
+- OpenStreetMap building data & Nominatim geocoding: `© OpenStreetMap contributors` (ODbL 1.0).
 
 ## Contact
 If something pops up, reach out at `edgarjunceiro@gmail.com`.

@@ -1,5 +1,5 @@
 """
-SQLite-backed persistent job history for MaxarFootprintsExtraction.
+SQLite-backed persistent job history for MaxarFootprintsExtraction (v4.0 Dual Source).
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ def _connect() -> sqlite3.Connection:
 
 
 def init_db() -> None:
-    """Create the jobs table if needed and recover interrupted jobs."""
+    """Create/migrate the jobs table and recover interrupted jobs."""
     with _db_lock:
         with _connect() as conn:
             conn.execute(
@@ -38,6 +38,7 @@ def init_db() -> None:
                     country TEXT,
                     has_aoi INTEGER NOT NULL DEFAULT 0,
                     aoi_geojson TEXT,
+                    data_source TEXT NOT NULL DEFAULT 'maxar',
                     clip_mode TEXT NOT NULL DEFAULT 'clip',
                     output_format TEXT NOT NULL DEFAULT 'gpkg',
                     target_crs TEXT NOT NULL DEFAULT 'EPSG:4326',
@@ -54,6 +55,16 @@ def init_db() -> None:
                 )
                 """
             )
+            # Safe schema migration for existing v2/v3 databases
+            cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(jobs)").fetchall()
+            }
+            if "data_source" not in cols:
+                conn.execute(
+                    "ALTER TABLE jobs ADD COLUMN data_source TEXT NOT NULL DEFAULT 'maxar'"
+                )
+
             # Mark jobs interrupted by a previous server shutdown as cancelled
             conn.execute(
                 """
@@ -68,6 +79,7 @@ def init_db() -> None:
 
 
 def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+    keys = row.keys()
     return {
         "job_id": row["job_id"],
         "created_at": row["created_at"],
@@ -75,6 +87,7 @@ def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
         "country": row["country"],
         "has_aoi": bool(row["has_aoi"]),
         "aoi_geojson": json.loads(row["aoi_geojson"]) if row["aoi_geojson"] else None,
+        "data_source": row["data_source"] if "data_source" in keys else "maxar",
         "clip_mode": row["clip_mode"],
         "output_format": row["output_format"],
         "target_crs": row["target_crs"],
@@ -102,12 +115,13 @@ def save_job(job: dict[str, Any]) -> None:
                 """
                 INSERT INTO jobs (
                     job_id, created_at, label, country, has_aoi, aoi_geojson,
-                    clip_mode, output_format, target_crs, resolved_crs,
+                    data_source, clip_mode, output_format, target_crs, resolved_crs,
                     add_metrics, clean_geometries, filters_json,
                     status, progress, step, message, logs_json, result_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(job_id) DO UPDATE SET
                     label = excluded.label,
+                    data_source = excluded.data_source,
                     output_format = excluded.output_format,
                     target_crs = excluded.target_crs,
                     resolved_crs = excluded.resolved_crs,
@@ -128,6 +142,7 @@ def save_job(job: dict[str, Any]) -> None:
                     job.get("country"),
                     1 if job.get("has_aoi") else 0,
                     json.dumps(job["aoi_geojson"]) if job.get("aoi_geojson") else None,
+                    job.get("data_source", "maxar"),
                     job.get("clip_mode", "clip"),
                     job.get("output_format", "gpkg"),
                     job.get("target_crs", "EPSG:4326"),
@@ -166,7 +181,6 @@ def list_jobs(limit: int = 50) -> list[dict[str, Any]]:
             items = []
             for r in rows:
                 d = _row_to_dict(r)
-                # Keep list payload compact while preserving essential stats
                 d.pop("aoi_geojson", None)
                 d["logs"] = d["logs"][-3:]
                 items.append(d)

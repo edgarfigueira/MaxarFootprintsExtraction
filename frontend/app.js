@@ -32,6 +32,7 @@ const toggleQuadkeys = document.getElementById("toggle-quadkeys");
 const quadkeySummary = document.getElementById("quadkey-summary");
 
 // Pre-extraction filters & options
+const dataSourceSelect = document.getElementById("data-source-select");
 const fMinArea = document.getElementById("f-min-area");
 const fMaxArea = document.getElementById("f-max-area");
 const fMinConf = document.getElementById("f-min-conf");
@@ -62,12 +63,32 @@ const resultStats = document.getElementById("result-stats");
 const downloadBtn = document.getElementById("download-btn");
 const openAnalysisBtn = document.getElementById("open-analysis-btn");
 
-// Analysis & OSM Gap elements
+// Analysis, Dual-Source & OSM Gap elements
 const analysisEmpty = document.getElementById("analysis-empty");
 const analysisContent = document.getElementById("analysis-content");
 const anTitle = document.getElementById("an-title");
 const anSubtitle = document.getElementById("an-subtitle");
 const anUtmBadge = document.getElementById("an-utm-badge");
+
+const sourceTabs = document.querySelectorAll(".src-tab");
+const cntMaxar = document.getElementById("cnt-maxar");
+const cntOsm = document.getElementById("cnt-osm");
+const cntHybrid = document.getElementById("cnt-hybrid");
+const osmMissingBanner = document.getElementById("osm-missing-banner");
+const osmFallbackMsg = document.getElementById("osm-fallback-msg");
+const fetchOsmLaterBtn = document.getElementById("fetch-osm-later-btn");
+const compareTableBox = document.getElementById("compare-table-box");
+const compareTableBody = document.getElementById("compare-table-body");
+const quickSwipeDualBtn = document.getElementById("quick-swipe-dual-btn");
+
+const hybridRulesBox = document.getElementById("hybrid-rules-box");
+const hybridMetaSummary = document.getElementById("hybrid-meta-summary");
+const hybStrategy = document.getElementById("hyb-strategy");
+const hybOverlap = document.getElementById("hyb-overlap");
+const hybOverlapVal = document.getElementById("hyb-overlap-val");
+const hybSubdivide = document.getElementById("hyb-subdivide");
+const hybRecalcBtn = document.getElementById("hyb-recalc-btn");
+
 const kpiCount = document.getElementById("kpi-count");
 const kpiFiltered = document.getElementById("kpi-filtered");
 const kpiTotalArea = document.getElementById("kpi-total-area");
@@ -101,11 +122,13 @@ const reMinHeight = document.getElementById("re-min-height");
 const reMaxHeight = document.getElementById("re-max-height");
 const reIncUnknownH = document.getElementById("re-inc-unknown-h");
 const reIncUnknownC = document.getElementById("re-inc-unknown-c");
+const reExportSource = document.getElementById("re-export-source");
 const reFormat = document.getElementById("re-format");
 const reCrs = document.getElementById("re-crs");
 const reAddMetrics = document.getElementById("re-add-metrics");
 const reexportBtn = document.getElementById("reexport-btn");
 const anDownloadBtn = document.getElementById("an-download-btn");
+const bundleDownloadBtn = document.getElementById("bundle-download-btn");
 const reexportMsg = document.getElementById("reexport-msg");
 
 // History & Map Toolbar
@@ -116,8 +139,11 @@ const mapLegend = document.getElementById("map-legend");
 const mapContainer = document.getElementById("map-container");
 const mapCompareEl = document.getElementById("map-compare");
 const swipeDivider = document.getElementById("swipe-divider");
+const swipeTagLeft = document.getElementById("swipe-tag-left");
+const swipeTagRight = document.getElementById("swipe-tag-right");
 const btnToggle3D = document.getElementById("btn-toggle-3d");
 const btnToggleSwipe = document.getElementById("btn-toggle-swipe");
+const swipeModeSelect = document.getElementById("swipe-mode-select");
 const btnMeasureDist = document.getElementById("btn-measure-dist");
 const btnMeasureArea = document.getElementById("btn-measure-area");
 const modeBanner = document.getElementById("mode-banner");
@@ -126,6 +152,7 @@ const modeBannerFinish = document.getElementById("mode-banner-finish");
 const modeBannerCancel = document.getElementById("mode-banner-cancel");
 
 // Urban Density elements
+const urbanSourceBadge = document.getElementById("urban-source-badge");
 const urbFloorH = document.getElementById("urb-floor-h");
 const urbDefFloors = document.getElementById("urb-def-floors");
 const urbCellSize = document.getElementById("urb-cell-size");
@@ -178,20 +205,21 @@ let currentAoiGeojson = null;
 let currentAoiLabel = "";
 let activeJobId = null;
 let loadedJob = null;
+let activeSourceView = "maxar"; // "maxar" | "osm" | "both" | "hybrid"
+let previewCache = { maxar: null, osm: null, hybrid: null };
 let pollTimer = null;
 
 let mapReady = false;
 let is3D = false;
 let isSwipeActive = false;
 let compareMap = null;
+let compareMapReady = false;
 let currentBasemap = "satellite";
 
-// Interaction modes: "none" | "draw_rect" | "draw_poly" | "measure_dist" | "measure_area"
 let interactionMode = "none";
 let interactionPts = [];
 let hoverCoord = null;
 
-// Cached GeoJSON data to apply once map loads
 const sourceCache = {
   quadkeys: EMPTY_FC,
   "urban-grid": EMPTY_FC,
@@ -203,7 +231,7 @@ const sourceCache = {
 };
 
 // ================= MAPLIBRE STYLE (100% API-KEY FREE) =================
-function buildBaseStyle(includeOsmSource = true) {
+function buildBaseStyle(includeOsmBasemap = true) {
   const sources = {
     "basemap-sat-tiles": {
       type: "raster",
@@ -223,7 +251,7 @@ function buildBaseStyle(includeOsmSource = true) {
       layout: { visibility: "visible" },
     },
   ];
-  if (includeOsmSource) {
+  if (includeOsmBasemap) {
     sources["basemap-osm-tiles"] = {
       type: "raster",
       tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
@@ -258,11 +286,30 @@ const qkTooltip = new maplibregl.Popup({
   closeOnClick: false,
   offset: 10,
 });
+const buildingPopup = new maplibregl.Popup({ closeButton: true, maxWidth: "300px" });
 
-const buildingPopup = new maplibregl.Popup({ closeButton: true, maxWidth: "280px" });
+// Height expression for 3D extrusion: OSM levels*3m > satellite height > 4.5m fallback
+const EXTRUSION_HEIGHT_EXPR = [
+  "case",
+  [">", ["coalesce", ["get", "levels"], -1], 0],
+  ["*", ["get", "levels"], 3.0],
+  [">", ["coalesce", ["get", "height"], -1], 0],
+  ["get", "height"],
+  4.5,
+];
 
-// Color expression builder for MapLibre WebGL layers
 function buildColorExpression(mode) {
+  if (mode === "source") {
+    return [
+      "match",
+      ["coalesce", ["get", "source"], "maxar"],
+      "osm",
+      "#22c55e",
+      "maxar",
+      "#38bdf8",
+      "#f59e0b",
+    ];
+  }
   if (mode === "height") {
     return [
       "case",
@@ -336,27 +383,26 @@ function setSourceData(name, geojson) {
   }
 }
 
-function safeSetLayout(layerId, prop, value) {
-  if (mapReady && map.getLayer(layerId)) {
-    map.setLayoutProperty(layerId, prop, value);
+function safeSetLayout(layerId, prop, value, targetMap = map, ready = mapReady) {
+  if (ready && targetMap && targetMap.getLayer(layerId)) {
+    targetMap.setLayoutProperty(layerId, prop, value);
   }
 }
 
-function safeSetPaint(layerId, prop, value) {
-  if (mapReady && map.getLayer(layerId)) {
-    map.setPaintProperty(layerId, prop, value);
+function safeSetPaint(layerId, prop, value, targetMap = map, ready = mapReady) {
+  if (ready && targetMap && targetMap.getLayer(layerId)) {
+    targetMap.setPaintProperty(layerId, prop, value);
   }
 }
 
 map.on("load", () => {
-  // Register all GeoJSON sources
   for (const name of Object.keys(sourceCache)) {
     if (!map.getSource(name)) {
       map.addSource(name, { type: "geojson", data: sourceCache[name] });
     }
   }
 
-  // 1. QuadKey Grid layers
+  // 1. QuadKey Grid
   map.addLayer({
     id: "quadkeys-fill",
     type: "fill",
@@ -377,7 +423,7 @@ map.on("load", () => {
     },
   });
 
-  // 1b. Urban Density Spatial Grid (1ha / 250m / 500m cells)
+  // 1b. Urban Density Spatial Grid
   map.addLayer({
     id: "urban-grid-fill",
     type: "fill",
@@ -399,40 +445,21 @@ map.on("load", () => {
     },
   });
 
-  // 2. AOI boundary layers
+  // 2. AOI boundary
   map.addLayer({
     id: "aoi-fill",
     type: "fill",
     source: "aoi",
-    paint: {
-      "fill-color": "#f59e0b",
-      "fill-opacity": 0.14,
-    },
+    paint: { "fill-color": "#f59e0b", "fill-opacity": 0.12 },
   });
   map.addLayer({
     id: "aoi-line",
     type: "line",
     source: "aoi",
-    paint: {
-      "line-color": "#f59e0b",
-      "line-width": 2.5,
-    },
+    paint: { "line-color": "#f59e0b", "line-width": 2.5 },
   });
 
-  // 3. Existing OSM Buildings reference layer (for Gap Analysis)
-  map.addLayer({
-    id: "osm-outline",
-    type: "line",
-    source: "osm-buildings",
-    layout: { visibility: "visible" },
-    paint: {
-      "line-color": "#ffffff",
-      "line-width": 1.4,
-      "line-opacity": 0.85,
-    },
-  });
-
-  // 4. Extracted Footprints — 2D Fill & Outline
+  // 3. Extracted Footprints — 2D Fill & Outline
   map.addLayer({
     id: "footprints-fill",
     type: "fill",
@@ -452,7 +479,7 @@ map.on("load", () => {
     },
   });
 
-  // 5. Extracted Footprints — 3D Extrusion layer
+  // 4. Extracted Footprints — 3D Extrusion
   map.addLayer({
     id: "footprints-3d",
     type: "fill-extrusion",
@@ -460,18 +487,36 @@ map.on("load", () => {
     layout: { visibility: "none" },
     paint: {
       "fill-extrusion-color": buildColorExpression(colorBySelect.value),
-      "fill-extrusion-height": [
-        "case",
-        [">", ["coalesce", ["get", "height"], -1], 0],
-        ["get", "height"],
-        4.5,
-      ],
+      "fill-extrusion-height": EXTRUSION_HEIGHT_EXPR,
       "fill-extrusion-base": 0,
       "fill-extrusion-opacity": 0.88,
     },
   });
 
-  // 6. Interactive AOI Sketch layer
+  // 5. Secondary OSM Overlay layer (for "Ambos" overlay & OSM Gap Analysis)
+  map.addLayer({
+    id: "osm-overlay-fill",
+    type: "fill",
+    source: "osm-buildings",
+    layout: { visibility: "none" },
+    paint: {
+      "fill-color": "#22c55e",
+      "fill-opacity": 0.25,
+    },
+  });
+  map.addLayer({
+    id: "osm-outline",
+    type: "line",
+    source: "osm-buildings",
+    layout: { visibility: "visible" },
+    paint: {
+      "line-color": "#22c55e",
+      "line-width": 1.6,
+      "line-opacity": 0.9,
+    },
+  });
+
+  // 6. Interactive AOI Sketch
   map.addLayer({
     id: "sketch-fill",
     type: "fill",
@@ -498,7 +543,7 @@ map.on("load", () => {
     },
   });
 
-  // 7. Interactive Measurement layer
+  // 7. Interactive Measurement
   map.addLayer({
     id: "measure-fill",
     type: "fill",
@@ -525,7 +570,7 @@ map.on("load", () => {
     },
   });
 
-  // Hover tooltip on QuadKey tiles (when idle)
+  // Hover tooltip on QuadKeys
   map.on("mousemove", "quadkeys-fill", (e) => {
     if (interactionMode !== "none" || !e.features?.length) {
       qkTooltip.remove();
@@ -552,29 +597,35 @@ map.on("load", () => {
   });
   map.on("mouseleave", "quadkeys-fill", () => qkTooltip.remove());
 
-  // Click popup on 2D or 3D buildings
+  // Building Click Popup (2D & 3D)
   const handleBuildingClick = (e) => {
     if (interactionMode !== "none" || !e.features?.length) return;
     const p = e.features[0].properties || {};
+    const srcLabel = p.source === "osm" ? "OpenStreetMap" : "Maxar / Microsoft ML";
+    const srcColor = p.source === "osm" ? "#86efac" : "#7dd3fc";
     const areaStr = typeof p.area_m2 === "number" ? `${p.area_m2.toFixed(1)} m²` : "N/D";
     const perimStr = typeof p.perimeter_m === "number" ? `${p.perimeter_m.toFixed(1)} m` : "N/D";
     const heightStr = typeof p.height === "number" && p.height > 0 ? `${p.height.toFixed(1)} m` : "N/D";
+    const levelsStr = typeof p.levels === "number" && p.levels > 0 ? `${p.levels}` : "N/D";
     const confStr = typeof p.confidence === "number" && p.confidence >= 0 ? `${(p.confidence * 100).toFixed(1)}%` : "N/D";
-    let osmLine = "";
+
+    let extra = "";
+    if (p.name) extra += `<br><b>Nome:</b> ${p.name}`;
+    if (p.building_type) extra += `<br><b>Tipo OSM:</b> ${p.building_type}`;
     if (p.osm_status === "missing_in_osm") {
-      osmLine = `<br><b>OSM:</b> <span style="color:#fca5a5">Em falta no OSM</span>`;
+      extra += `<br><b>Gap OSM:</b> <span style="color:#fca5a5">Em falta no OSM</span>`;
     } else if (p.osm_status === "mapped_in_osm") {
-      osmLine = `<br><b>OSM:</b> <span style="color:#86efac">Já mapeado</span>`;
+      extra += `<br><b>Gap OSM:</b> <span style="color:#86efac">Já mapeado</span>`;
     }
+
     buildingPopup
       .setLngLat(e.lngLat)
       .setHTML(
-        `<b>Área:</b> ${areaStr}<br>` +
-          `<b>Perímetro:</b> ${perimStr}<br>` +
-          `<b>Altura estimada:</b> ${heightStr}<br>` +
-          `<b>Confiança:</b> ${confStr}` +
-          osmLine +
-          `<br><b>QuadKey:</b> ${p.quadkey || "N/D"}`
+        `<b>Fonte:</b> <span style="color:${srcColor}">${srcLabel}</span>` +
+          extra +
+          `<br><b>Área:</b> ${areaStr} • <b>Perím.:</b> ${perimStr}` +
+          `<br><b>Pisos (OSM):</b> ${levelsStr} • <b>Altura:</b> ${heightStr}` +
+          `<br><b>Confiança:</b> ${confStr}`
       )
       .addTo(map);
   };
@@ -591,7 +642,7 @@ map.on("load", () => {
     });
   }
 
-  // Click popup on Urban Density Grid cells (when not clicking directly on a building)
+  // Urban Density Grid Cell Popup
   map.on("click", "urban-grid-fill", (e) => {
     if (interactionMode !== "none" || !e.features?.length) return;
     const bldgHits = map.queryRenderedFeatures(e.point, {
@@ -603,7 +654,7 @@ map.on("load", () => {
     buildingPopup
       .setLngLat(e.lngLat)
       .setHTML(
-        `<b>Célula ${p.cell_id || ""}</b> (${p.cell_area_ha} ha)<br>` +
+        `<b>Célula ${p.cell_id || ""}</b> (${p.cell_area_ha} ha • ${(p.source || "").toUpperCase()})<br>` +
           `<b>Tecido:</b> ${p.fabric_class || "N/D"}<br>` +
           `<b>I<sub>o</sub> (Ocupação):</b> ${p.io_pct}%<br>` +
           `<b>I<sub>u</sub> (FAR):</b> ${p.iu_far}<br>` +
@@ -614,7 +665,6 @@ map.on("load", () => {
       .addTo(map);
   });
 
-  // Mark map ready ONLY after every source and layer is registered
   mapReady = true;
   applyQuadkeyVisibility();
   if (is3D) set3DMode(true);
@@ -626,16 +676,8 @@ document.querySelectorAll(".btn-chip[data-basemap]").forEach((btn) => {
     const key = btn.dataset.basemap;
     if (key === currentBasemap) return;
     currentBasemap = key;
-    safeSetLayout(
-      "basemap-satellite",
-      "visibility",
-      key === "satellite" ? "visible" : "none"
-    );
-    safeSetLayout(
-      "basemap-osm",
-      "visibility",
-      key === "osm" ? "visible" : "none"
-    );
+    safeSetLayout("basemap-satellite", "visibility", key === "satellite" ? "visible" : "none");
+    safeSetLayout("basemap-osm", "visibility", key === "osm" ? "visible" : "none");
     document
       .querySelectorAll(".btn-chip[data-basemap]")
       .forEach((b) => b.classList.toggle("active", b === btn));
@@ -652,6 +694,8 @@ function set3DMode(enable) {
   safeSetLayout("footprints-outline", "visibility", is3D ? "none" : "visible");
   safeSetLayout("footprints-3d", "visibility", is3D ? "visible" : "none");
 
+  syncCompareLayers();
+
   if (is3D) {
     map.easeTo({ pitch: 54, bearing: -18, duration: 700 });
   } else {
@@ -661,8 +705,8 @@ function set3DMode(enable) {
 
 btnToggle3D.addEventListener("click", () => set3DMode(!is3D));
 
-// ================= SWIPE / SPLIT-SCREEN CURTAIN =================
-function syncCompareMap() {
+// ================= SWIPE / SPLIT-SCREEN CURTAIN (OSM ⇄ MAXAR & SATÉLITE ⇄ ATIVO) =================
+function syncCompareMapCamera() {
   if (!isSwipeActive || !compareMap) return;
   compareMap.jumpTo({
     center: map.getCenter(),
@@ -672,11 +716,82 @@ function syncCompareMap() {
   });
 }
 
-map.on("move", syncCompareMap);
+map.on("move", syncCompareMapCamera);
 
-function setSwipeActive(enable) {
+function syncCompareLayers() {
+  if (!compareMapReady || !compareMap) return;
+
+  const mode = swipeModeSelect.value;
+  const showOsmOnLeft = isSwipeActive && mode === "maxar_vs_osm" && Boolean(previewCache.osm);
+
+  const src = compareMap.getSource("compare-osm");
+  if (src && typeof src.setData === "function") {
+    src.setData(showOsmOnLeft ? previewCache.osm : EMPTY_FC);
+  }
+
+  safeSetLayout(
+    "compare-osm-fill",
+    "visibility",
+    showOsmOnLeft && !is3D ? "visible" : "none",
+    compareMap,
+    compareMapReady
+  );
+  safeSetLayout(
+    "compare-osm-outline",
+    "visibility",
+    showOsmOnLeft && !is3D ? "visible" : "none",
+    compareMap,
+    compareMapReady
+  );
+  safeSetLayout(
+    "compare-osm-3d",
+    "visibility",
+    showOsmOnLeft && is3D ? "visible" : "none",
+    compareMap,
+    compareMapReady
+  );
+}
+
+function applySwipeVisualState() {
+  const mode = swipeModeSelect.value;
+
+  if (!isSwipeActive) {
+    // Restore normal active source view on main map
+    renderActiveSourceOnMap();
+    syncCompareLayers();
+    return;
+  }
+
+  if (mode === "maxar_vs_osm" && previewCache.osm && previewCache.maxar) {
+    swipeTagLeft.textContent = "OSM (OpenStreetMap)";
+    swipeTagRight.textContent = "Maxar / Microsoft ML";
+    // Right side (main map) shows Maxar cleanly in cyan; Left side (compareMap) shows OSM in green
+    setSourceData("footprints", previewCache.maxar);
+    setSourceData("osm-buildings", EMPTY_FC);
+    safeSetLayout("osm-overlay-fill", "visibility", "none");
+    safeSetLayout("osm-outline", "visibility", "none");
+    applyColorStyling("source");
+    updateLegend("swipe_dual");
+  } else {
+    swipeTagLeft.textContent = "Satélite Puro";
+    swipeTagRight.textContent = "Footprints Ativos";
+    renderActiveSourceOnMap();
+  }
+  syncCompareLayers();
+}
+
+function setSwipeActive(enable, forceMode = null) {
   isSwipeActive = enable;
+  if (forceMode) {
+    swipeModeSelect.value = forceMode;
+  } else if (enable) {
+    // Default to Maxar vs OSM whenever both layers exist!
+    swipeModeSelect.value =
+      previewCache.osm && previewCache.maxar ? "maxar_vs_osm" : "sat_vs_active";
+  }
+
   btnToggleSwipe.classList.toggle("active", isSwipeActive);
+  swipeModeSelect.classList.toggle("hidden", !isSwipeActive);
   mapCompareEl.classList.toggle("hidden", !isSwipeActive);
   swipeDivider.classList.toggle("hidden", !isSwipeActive);
 
@@ -684,7 +799,7 @@ function setSwipeActive(enable) {
     if (!compareMap) {
       compareMap = new maplibregl.Map({
         container: "map-compare",
-        style: buildBaseStyle(false), // Pure Satellite reference
+        style: buildBaseStyle(false),
         center: map.getCenter(),
         zoom: map.getZoom(),
         bearing: map.getBearing(),
@@ -692,16 +807,51 @@ function setSwipeActive(enable) {
         interactive: false,
         attributionControl: false,
       });
+      compareMap.on("load", () => {
+        compareMap.addSource("compare-osm", { type: "geojson", data: EMPTY_FC });
+        compareMap.addLayer({
+          id: "compare-osm-fill",
+          type: "fill",
+          source: "compare-osm",
+          layout: { visibility: "none" },
+          paint: { "fill-color": "#22c55e", "fill-opacity": 0.55 },
+        });
+        compareMap.addLayer({
+          id: "compare-osm-outline",
+          type: "line",
+          source: "compare-osm",
+          layout: { visibility: "none" },
+          paint: { "line-color": "#4ade80", "line-width": 1.3 },
+        });
+        compareMap.addLayer({
+          id: "compare-osm-3d",
+          type: "fill-extrusion",
+          source: "compare-osm",
+          layout: { visibility: "none" },
+          paint: {
+            "fill-extrusion-color": "#22c55e",
+            "fill-extrusion-height": EXTRUSION_HEIGHT_EXPR,
+            "fill-extrusion-base": 0,
+            "fill-extrusion-opacity": 0.88,
+          },
+        });
+        compareMapReady = true;
+        applySwipeVisualState();
+      });
     } else {
       compareMap.resize();
-      syncCompareMap();
+      syncCompareMapCamera();
+      applySwipeVisualState();
     }
+  } else {
+    applySwipeVisualState();
   }
 }
 
 btnToggleSwipe.addEventListener("click", () => setSwipeActive(!isSwipeActive));
+swipeModeSelect.addEventListener("change", applySwipeVisualState);
+quickSwipeDualBtn.addEventListener("click", () => setSwipeActive(true, "maxar_vs_osm"));
 
-// Dragging the Swipe Divider
 let draggingSwipe = false;
 swipeDivider.addEventListener("mousedown", (e) => {
   e.preventDefault();
@@ -733,9 +883,7 @@ function haversineMeters(c1, c2) {
 
 function polylineDistanceMeters(coords) {
   let total = 0;
-  for (let i = 1; i < coords.length; i++) {
-    total += haversineMeters(coords[i - 1], coords[i]);
-  }
+  for (let i = 1; i < coords.length; i++) total += haversineMeters(coords[i - 1], coords[i]);
   return total;
 }
 
@@ -744,9 +892,10 @@ function sphericalPolygonAreaM2(ring) {
   const R = 6378137;
   const toRad = (d) => (d * Math.PI) / 180;
   let area = 0;
-  const pts = ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1]
-    ? ring
-    : [...ring, ring[0]];
+  const pts =
+    ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1]
+      ? ring
+      : [...ring, ring[0]];
   for (let i = 0; i < pts.length - 1; i++) {
     const [lon1, lat1] = pts[i];
     const [lon2, lat2] = pts[i + 1];
@@ -771,9 +920,7 @@ function clearInteraction(keepMeasureGraphic = false) {
   interactionPts = [];
   hoverCoord = null;
   setSourceData("sketch", EMPTY_FC);
-  if (!keepMeasureGraphic) {
-    setSourceData("measure", EMPTY_FC);
-  }
+  if (!keepMeasureGraphic) setSourceData("measure", EMPTY_FC);
   drawRectBtn.classList.remove("active");
   drawPolyBtn.classList.remove("active");
   btnMeasureDist.classList.remove("active");
@@ -854,18 +1001,10 @@ function updateSketchOrMeasurePreview() {
       properties: {},
     }));
     if (pts.length >= 2) {
-      features.push({
-        type: "Feature",
-        geometry: { type: "LineString", coordinates: pts },
-        properties: {},
-      });
+      features.push({ type: "Feature", geometry: { type: "LineString", coordinates: pts }, properties: {} });
     }
     if (pts.length >= 3) {
-      features.push({
-        type: "Feature",
-        geometry: { type: "Polygon", coordinates: [[...pts, pts[0]]] },
-        properties: {},
-      });
+      features.push({ type: "Feature", geometry: { type: "Polygon", coordinates: [[...pts, pts[0]]] }, properties: {} });
     }
     setSourceData("sketch", { type: "FeatureCollection", features });
   } else if (interactionMode === "measure_dist") {
@@ -876,13 +1015,8 @@ function updateSketchOrMeasurePreview() {
       properties: {},
     }));
     if (pts.length >= 2) {
-      features.push({
-        type: "Feature",
-        geometry: { type: "LineString", coordinates: pts },
-        properties: {},
-      });
-      const dist = polylineDistanceMeters(pts);
-      modeBannerText.textContent = `Distância: ${formatDistance(dist)} (${interactionPts.length} ponto(s))`;
+      features.push({ type: "Feature", geometry: { type: "LineString", coordinates: pts }, properties: {} });
+      modeBannerText.textContent = `Distância: ${formatDistance(polylineDistanceMeters(pts))} (${interactionPts.length} ponto(s))`;
     }
     setSourceData("measure", { type: "FeatureCollection", features });
   } else if (interactionMode === "measure_area") {
@@ -893,20 +1027,11 @@ function updateSketchOrMeasurePreview() {
       properties: {},
     }));
     if (pts.length >= 2) {
-      features.push({
-        type: "Feature",
-        geometry: { type: "LineString", coordinates: pts },
-        properties: {},
-      });
+      features.push({ type: "Feature", geometry: { type: "LineString", coordinates: pts }, properties: {} });
     }
     if (pts.length >= 3) {
-      features.push({
-        type: "Feature",
-        geometry: { type: "Polygon", coordinates: [[...pts, pts[0]]] },
-        properties: {},
-      });
-      const area = sphericalPolygonAreaM2(pts);
-      modeBannerText.textContent = `Área: ${formatArea(area)} (${interactionPts.length} vértices)`;
+      features.push({ type: "Feature", geometry: { type: "Polygon", coordinates: [[...pts, pts[0]]] }, properties: {} });
+      modeBannerText.textContent = `Área: ${formatArea(sphericalPolygonAreaM2(pts))} (${interactionPts.length} vértices)`;
     }
     setSourceData("measure", { type: "FeatureCollection", features });
   }
@@ -974,14 +1099,6 @@ map.on("dblclick", (e) => {
   finishInteraction();
 });
 
-window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") {
-    clearInteraction(false);
-  } else if (e.key === "Enter" && interactionMode !== "none") {
-    finishInteraction();
-  }
-});
-
 drawRectBtn.addEventListener("click", () => startInteraction("draw_rect"));
 drawPolyBtn.addEventListener("click", () => startInteraction("draw_poly"));
 btnMeasureDist.addEventListener("click", () => startInteraction("measure_dist"));
@@ -991,11 +1108,7 @@ modeBannerCancel.addEventListener("click", () => clearInteraction(false));
 
 // ================= BOUNDS HELPER =================
 function computeGeoJsonBounds(geojson) {
-  let minX = Infinity,
-    minY = Infinity,
-    maxX = -Infinity,
-    maxY = -Infinity;
-
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   function scanCoords(coords) {
     if (!Array.isArray(coords) || coords.length === 0) return;
     if (typeof coords[0] === "number") {
@@ -1007,33 +1120,20 @@ function computeGeoJsonBounds(geojson) {
       for (const c of coords) scanCoords(c);
     }
   }
-
   function scanGeom(g) {
     if (!g) return;
-    if (g.type === "FeatureCollection") {
-      (g.features || []).forEach(scanGeom);
-    } else if (g.type === "Feature") {
-      scanGeom(g.geometry);
-    } else if (g.type === "GeometryCollection") {
-      (g.geometries || []).forEach(scanGeom);
-    } else if (g.coordinates) {
-      scanCoords(g.coordinates);
-    }
+    if (g.type === "FeatureCollection") (g.features || []).forEach(scanGeom);
+    else if (g.type === "Feature") scanGeom(g.geometry);
+    else if (g.type === "GeometryCollection") (g.geometries || []).forEach(scanGeom);
+    else if (g.coordinates) scanCoords(g.coordinates);
   }
-
   scanGeom(geojson);
-  if (!Number.isFinite(minX)) return null;
-  return [
-    [minX, minY],
-    [maxX, maxY],
-  ];
+  return Number.isFinite(minX) ? [[minX, minY], [maxX, maxY]] : null;
 }
 
 function fitGeoJson(geojson, padding = 40) {
   const b = computeGeoJsonBounds(geojson);
-  if (b) {
-    map.fitBounds(b, { padding, maxZoom: 17, duration: 600 });
-  }
+  if (b) map.fitBounds(b, { padding, maxZoom: 17, duration: 600 });
 }
 
 // ================= NAVIGATION & HELPERS =================
@@ -1051,12 +1151,8 @@ openAnalysisBtn.addEventListener("click", () => switchMainTab("analysis"));
 function formatBytes(bytes) {
   if (!bytes || bytes <= 0) return "0 B";
   const units = ["B", "KB", "MB", "GB", "TB"];
-  let i = 0;
-  let val = bytes;
-  while (val >= 1024 && i < units.length - 1) {
-    val /= 1024;
-    i++;
-  }
+  let i = 0, val = bytes;
+  while (val >= 1024 && i < units.length - 1) { val /= 1024; i++; }
   return `${val.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
 }
 
@@ -1078,12 +1174,12 @@ function updateStartButtonState() {
     startBtn.disabled = true;
     return;
   }
-  startBtn.disabled =
-    selectionMode === "aoi" ? !currentAoiGeojson : !countrySelect.value;
+  startBtn.disabled = selectionMode === "aoi" ? !currentAoiGeojson : !countrySelect.value;
 }
 
 fMinConf.addEventListener("input", () => (fMinConfVal.textContent = `${fMinConf.value}%`));
 reMinConf.addEventListener("input", () => (reMinConfVal.textContent = `${reMinConf.value}%`));
+hybOverlap.addEventListener("input", () => (hybOverlapVal.textContent = `${hybOverlap.value}%`));
 
 // ================= AOI & COUNTRY SELECTION =================
 function setSelectionMode(mode) {
@@ -1094,15 +1190,16 @@ function setSelectionMode(mode) {
   panelCountry.classList.toggle("hidden", mode !== "country");
   clearInteraction(false);
 
-  if (mode === "aoi") {
+  if (mode === "country") {
+    dataSourceSelect.value = "maxar";
+    if (countrySelect.value) refreshQuadkeys({ country: countrySelect.value }, true);
+  } else {
     if (currentAoiGeojson) {
       refreshQuadkeys({ aoi_geojson: currentAoiGeojson });
     } else {
       setSourceData("quadkeys", EMPTY_FC);
       quadkeyPanel.classList.add("hidden");
     }
-  } else if (countrySelect.value) {
-    refreshQuadkeys({ country: countrySelect.value }, true);
   }
   updateStartButtonState();
 }
@@ -1237,13 +1334,16 @@ async function refreshQuadkeys(payload, fitToQuadkeys = false) {
     if (!res.ok) throw new Error(data.detail || "Erro ao obter QuadKeys");
 
     const s = data.summary;
+    const osmBadge = s.osm_eligible
+      ? ` • <span style="color:#4ade80">OSM compatível</span>`
+      : ` • <span style="color:#fcd34d">Área &gt;20km (só Maxar)</span>`;
     if (s.tile_count === 0) {
-      quadkeySummary.innerHTML = `<strong>0 tiles</strong> intersetam esta área.`;
+      quadkeySummary.innerHTML = `<strong>0 tiles</strong> Maxar intersetam esta área.${osmBadge}`;
     } else {
       quadkeySummary.innerHTML =
         `<strong>${s.tile_count} tile(s)</strong> (~${formatBytes(s.total_size_bytes)}) • ` +
         `<strong>${formatDuration(s.estimated_seconds)}</strong> • ` +
-        `<span style="color:#4ade80">${s.cached_count} em cache</span>`;
+        `<span style="color:#4ade80">${s.cached_count} cache</span>${osmBadge}`;
     }
 
     setSourceData("quadkeys", data);
@@ -1288,9 +1388,7 @@ function updateCountryInfo() {
   const selected = allCountries.find((c) => c.name === countrySelect.value);
   if (selected) {
     countryInfo.textContent = `${selected.name}: ${selected.tiles} tiles (${formatBytes(selected.total_size_bytes)}).`;
-    if (selectionMode === "country") {
-      refreshQuadkeys({ country: selected.name }, true);
-    }
+    if (selectionMode === "country") refreshQuadkeys({ country: selected.name }, true);
   }
 }
 
@@ -1350,6 +1448,7 @@ function readPreFilters() {
 
 startBtn.addEventListener("click", async () => {
   const payload = {
+    data_source: dataSourceSelect.value,
     output_format: formatSelect.value,
     target_crs: crsSelect.value,
     add_metrics: optAddMetrics.checked,
@@ -1446,12 +1545,12 @@ function pollJob(jobId) {
 
         if (job.status === "completed" && job.result) {
           const r = job.result;
-          const truncNote = r.preview_truncated
-            ? ` (pré-visualização WebGL limitada a ${r.preview_count.toLocaleString()})`
+          const avail = (r.available_sources || ["maxar"]).map((x) => x.toUpperCase()).join("+");
+          const bundleNote = r.bundle_layers
+            ? ` • Multi-camada (${r.bundle_layers.length} layers)`
             : "";
           resultStats.textContent =
-            `${r.feature_count.toLocaleString()} edifícios • ${r.resolved_crs} • ` +
-            `${r.tile_count} tile(s) (${r.cached_hits} cache)${truncNote}.`;
+            `${r.feature_count.toLocaleString()} edifícios [${avail}] • ${r.resolved_crs}${bundleNote}.`;
           downloadBtn.href = `/api/jobs/${jobId}/download`;
           resultActions.classList.remove("hidden");
 
@@ -1467,7 +1566,7 @@ function pollJob(jobId) {
   }, 800);
 }
 
-// ================= ANALYSIS, HISTOGRAMS, OSM GAP & RE-EXPORT =================
+// ================= DUAL-SOURCE ANALYSIS, COMPARISON & RE-EXPORT =================
 function renderHistogram(container, bins, barClass = "") {
   container.innerHTML = "";
   const maxVal = Math.max(1, ...bins.map((b) => b.count));
@@ -1484,10 +1583,187 @@ function renderHistogram(container, bins, barClass = "") {
   }
 }
 
-function resetOsmUi() {
+function getAvailableSources(job) {
+  const r = job?.result;
+  if (!r) return [];
+  if (Array.isArray(r.available_sources) && r.available_sources.length > 0) {
+    return r.available_sources;
+  }
+  return ["maxar"];
+}
+
+function getStatsForSource(job, src) {
+  const r = job?.result;
+  if (!r) return null;
+  if (r.sources_stats && r.sources_stats[src]) return r.sources_stats[src];
+  if (src === "maxar") return r.stats || null;
+  return null;
+}
+
+function getEffectiveSingleSource(viewMode) {
+  const avail = getAvailableSources(loadedJob);
+  if (viewMode === "both") {
+    return avail.includes("hybrid") ? "hybrid" : avail[0] || "maxar";
+  }
+  return avail.includes(viewMode) ? viewMode : avail[0] || "maxar";
+}
+
+function renderComparisonTable(maxarStats, osmStats) {
+  if (!maxarStats || !osmStats) {
+    compareTableBox.classList.add("hidden");
+    return;
+  }
+  compareTableBox.classList.remove("hidden");
+
+  const deltaCell = (mVal, oVal) => {
+    if (mVal == null || oVal == null || mVal === 0) return `<td>—</td>`;
+    const pct = ((oVal - mVal) / mVal) * 100;
+    const sign = pct > 0 ? "+" : "";
+    const cls = Math.abs(pct) < 1 ? "" : pct > 0 ? "delta-pos" : "delta-neg";
+    return `<td class="${cls}">${sign}${pct.toFixed(1)}%</td>`;
+  };
+
+  const fmtH = (v) => (v != null ? `${v.toFixed(1)}m` : "N/D");
+  const fmtCov = (v) => (v != null ? `${v.toFixed(1)}%` : "N/D");
+
+  compareTableBody.innerHTML = `
+    <tr>
+      <td>Edifícios</td>
+      <td>${maxarStats.feature_count.toLocaleString()}</td>
+      <td>${osmStats.feature_count.toLocaleString()}</td>
+      ${deltaCell(maxarStats.feature_count, osmStats.feature_count)}
+    </tr>
+    <tr>
+      <td>Área Total</td>
+      <td>${Math.round(maxarStats.total_area_m2).toLocaleString()} m²</td>
+      <td>${Math.round(osmStats.total_area_m2).toLocaleString()} m²</td>
+      ${deltaCell(maxarStats.total_area_m2, osmStats.total_area_m2)}
+    </tr>
+    <tr>
+      <td>Área Média</td>
+      <td>${maxarStats.mean_area_m2.toFixed(1)} m²</td>
+      <td>${osmStats.mean_area_m2.toFixed(1)} m²</td>
+      ${deltaCell(maxarStats.mean_area_m2, osmStats.mean_area_m2)}
+    </tr>
+    <tr>
+      <td>Ocupação AOI</td>
+      <td>${fmtCov(maxarStats.building_coverage_pct)}</td>
+      <td>${fmtCov(osmStats.building_coverage_pct)}</td>
+      ${deltaCell(maxarStats.building_coverage_pct, osmStats.building_coverage_pct)}
+    </tr>
+    <tr>
+      <td>Altura Média</td>
+      <td>${fmtH(maxarStats.mean_height_m)}</td>
+      <td>${fmtH(osmStats.mean_height_m)}</td>
+      ${deltaCell(maxarStats.mean_height_m, osmStats.mean_height_m)}
+    </tr>
+  `;
+}
+
+function updateKpisForActiveView() {
+  if (!loadedJob) return;
+  const effSrc = getEffectiveSingleSource(activeSourceView);
+  const s = getStatsForSource(loadedJob, effSrc);
+  if (!s) return;
+
+  urbanSourceBadge.textContent = effSrc === "hybrid" ? "MISTO" : effSrc.toUpperCase();
+
+  kpiCount.textContent = s.feature_count.toLocaleString();
+  kpiFiltered.textContent =
+    s.filtered_out_count > 0
+      ? `${s.filtered_out_count.toLocaleString()} filtrados de ${s.raw_feature_count.toLocaleString()}`
+      : `de ${s.raw_feature_count.toLocaleString()} (${effSrc.toUpperCase()})`;
+
+  kpiTotalArea.textContent = `${Math.round(s.total_area_m2).toLocaleString()} m²`;
+  kpiTotalKm2.textContent = `${s.total_area_km2.toFixed(3)} km²`;
+
+  kpiMeanArea.textContent = `${s.mean_area_m2.toFixed(1)} m²`;
+  kpiMedianArea.textContent = `Mediana: ${s.median_area_m2.toFixed(1)} m²`;
+
+  if (s.building_coverage_pct != null) {
+    kpiCoverage.textContent = `${s.building_coverage_pct.toFixed(2)}%`;
+    kpiAoiArea.textContent = `AOI: ${s.aoi_area_km2.toFixed(3)} km²`;
+  } else {
+    kpiCoverage.textContent = "N/D";
+    kpiAoiArea.textContent = "Sem AOI definida";
+  }
+
+  if (s.mean_height_m != null) {
+    kpiMeanHeight.textContent = `${s.mean_height_m.toFixed(1)} m`;
+    kpiMaxHeight.textContent = `Máx: ${s.max_height_m.toFixed(1)} m (${s.height_available_pct}%)`;
+  } else {
+    kpiMeanHeight.textContent = "N/D";
+    kpiMaxHeight.textContent = "Sem dados de altura";
+  }
+
+  if (effSrc === "osm") {
+    const lvls = s.levels_available_count || 0;
+    kpiMeanConf.textContent = lvls > 0 ? `${lvls.toLocaleString()} pisos` : "OSM 100%";
+    kpiConfCov.textContent = lvls > 0 ? "edifícios c/ building:levels" : "geometrias manuais/cadastro";
+  } else if (s.mean_confidence != null) {
+    kpiMeanConf.textContent = `${(s.mean_confidence * 100).toFixed(1)}%`;
+    kpiConfCov.textContent = `${s.confidence_available_count.toLocaleString()} com score`;
+  } else {
+    kpiMeanConf.textContent = "N/D";
+    kpiConfCov.textContent = "Sem scores";
+  }
+
+  renderHistogram(histArea, s.area_histogram || []);
+  renderHistogram(histHeight, s.height_histogram || [], "height-bar");
+}
+
+function renderActiveSourceOnMap() {
+  if (!loadedJob) return;
+
+  if (activeSourceView === "both" && previewCache.maxar && previewCache.osm) {
+    setSourceData("footprints", previewCache.maxar);
+    setSourceData("osm-buildings", previewCache.osm);
+    safeSetLayout("osm-overlay-fill", "visibility", "visible");
+    safeSetLayout("osm-outline", "visibility", "visible");
+    safeSetPaint("osm-outline", "line-color", "#22c55e");
+    applyColorStyling("source");
+    updateLegend("both_overlay");
+    return;
+  }
+
+  // Single layer view: maxar, osm, or hybrid
+  const effSrc = getEffectiveSingleSource(activeSourceView);
+  const data = previewCache[effSrc] || previewCache.maxar || previewCache.osm || EMPTY_FC;
+  setSourceData("footprints", data);
+  setSourceData("osm-buildings", EMPTY_FC);
+  safeSetLayout("osm-overlay-fill", "visibility", "none");
+  safeSetLayout("osm-outline", "visibility", "none");
+
+  if (effSrc === "hybrid" && colorBySelect.value === "uniform") {
+    colorBySelect.value = "source";
+  }
+  applyColorStyling(colorBySelect.value);
+}
+
+function setActiveSourceView(viewMode) {
+  activeSourceView = viewMode;
+  sourceTabs.forEach((btn) =>
+    btn.classList.toggle("active", btn.dataset.src === viewMode)
+  );
+  updateKpisForActiveView();
+
+  if (isSwipeActive && swipeModeSelect.value === "maxar_vs_osm") {
+    applySwipeVisualState();
+  } else {
+    renderActiveSourceOnMap();
+  }
+}
+
+sourceTabs.forEach((btn) => {
+  btn.addEventListener("click", () => {
+    if (btn.disabled) return;
+    setActiveSourceView(btn.dataset.src);
+  });
+});
+
+function resetOsmGapUi() {
   osmStatusMsg.textContent = "";
   osmResultsBox.classList.add("hidden");
-  setSourceData("osm-buildings", EMPTY_FC);
 }
 
 function resetUrbanUi() {
@@ -1496,15 +1772,27 @@ function resetUrbanUi() {
   setSourceData("urban-grid", EMPTY_FC);
 }
 
+function updateBundleDownloadLink() {
+  if (!loadedJob) return;
+  bundleDownloadBtn.href = `/api/jobs/${loadedJob.job_id}/download-bundle?target_crs=${encodeURIComponent(reCrs.value)}`;
+}
+
+reCrs.addEventListener("change", updateBundleDownloadLink);
+reExportSource.addEventListener("change", () => {
+  const isBundle = reExportSource.value === "all_layers";
+  reFormat.disabled = isBundle;
+  if (isBundle) reFormat.value = "gpkg";
+});
+
 function populateAnalysisPanel(job) {
   loadedJob = job;
   const r = job.result;
-  const s = r?.stats;
+  const avail = getAvailableSources(job);
 
-  resetOsmUi();
+  resetOsmGapUi();
   resetUrbanUi();
 
-  if (!s) {
+  if (!r || !r.stats) {
     analysisEmpty.classList.remove("hidden");
     analysisContent.classList.add("hidden");
     return;
@@ -1515,47 +1803,70 @@ function populateAnalysisPanel(job) {
 
   anTitle.textContent = job.label || job.country || `Job ${job.job_id}`;
   anSubtitle.textContent = `${job.output_format.toUpperCase()} • ${r.resolved_crs || job.target_crs}`;
-  anUtmBadge.textContent = s.utm_crs || "UTM";
+  anUtmBadge.textContent = (r.stats?.utm_crs || r.utm_crs || "UTM");
 
-  kpiCount.textContent = s.feature_count.toLocaleString();
-  kpiFiltered.textContent =
-    s.filtered_out_count > 0
-      ? `${s.filtered_out_count.toLocaleString()} filtrados de ${s.raw_feature_count.toLocaleString()}`
-      : `de ${s.raw_feature_count.toLocaleString()} totais`;
+  const hasMaxar = avail.includes("maxar");
+  const hasOsm = avail.includes("osm");
+  const hasHybrid = avail.includes("hybrid");
 
-  kpiTotalArea.textContent = `${Math.round(s.total_area_m2).toLocaleString()} m²`;
-  kpiTotalKm2.textContent = `${s.total_area_km2.toFixed(3)} km²`;
+  const mStats = getStatsForSource(job, "maxar");
+  const oStats = getStatsForSource(job, "osm");
+  const hStats = getStatsForSource(job, "hybrid");
 
-  kpiMeanArea.textContent = `${s.mean_area_m2.toFixed(1)} m²`;
-  kpiMedianArea.textContent = `Mediana: ${s.median_area_m2.toFixed(1)} m²`;
+  cntMaxar.textContent = mStats ? mStats.feature_count.toLocaleString() : "—";
+  cntOsm.textContent = oStats ? oStats.feature_count.toLocaleString() : "—";
+  cntHybrid.textContent = hStats ? hStats.feature_count.toLocaleString() : "—";
 
-  if (s.building_coverage_pct !== null && s.building_coverage_pct !== undefined) {
-    kpiCoverage.textContent = `${s.building_coverage_pct.toFixed(2)}%`;
-    kpiAoiArea.textContent = `AOI: ${s.aoi_area_km2.toFixed(3)} km²`;
+  sourceTabs.forEach((btn) => {
+    const src = btn.dataset.src;
+    if (src === "maxar") btn.disabled = !hasMaxar;
+    else if (src === "osm") btn.disabled = !hasOsm;
+    else if (src === "both") btn.disabled = !(hasMaxar && hasOsm);
+    else if (src === "hybrid") btn.disabled = !hasHybrid;
+  });
+
+  // Fallback banner when OSM is absent (allows loading OSM later!)
+  if (!hasOsm) {
+    osmMissingBanner.classList.remove("hidden");
+    osmFallbackMsg.textContent =
+      r.osm_message ||
+      "OpenStreetMap ainda não foi carregado para esta extração. Podes obtê-lo agora para comparar lado a lado e ativar o modo Misto.";
   } else {
-    kpiCoverage.textContent = "N/D";
-    kpiAoiArea.textContent = "Sem AOI definida";
+    osmMissingBanner.classList.add("hidden");
   }
 
-  if (s.mean_height_m !== null && s.mean_height_m !== undefined) {
-    kpiMeanHeight.textContent = `${s.mean_height_m.toFixed(1)} m`;
-    kpiMaxHeight.textContent = `Máx: ${s.max_height_m.toFixed(1)} m (${s.height_available_pct}%)`;
+  // Side-by-side comparison table & hybrid conflation panel
+  renderComparisonTable(mStats, oStats);
+
+  if (hasMaxar && hasOsm) {
+    hybridRulesBox.classList.remove("hidden");
+    const hm = r.hybrid_meta;
+    if (hm) {
+      hybStrategy.value = hm.strategy || "osm_priority";
+      const ovPct = Math.round((hm.overlap_threshold ?? 0.25) * 100);
+      hybOverlap.value = ovPct;
+      hybOverlapVal.textContent = `${ovPct}%`;
+      hybSubdivide.checked = hm.prefer_subdivided !== false;
+      hybridMetaSummary.innerHTML =
+        `<b>${hm.hybrid_total.toLocaleString()}</b> edifícios: ` +
+        `<span style="color:#86efac">${hm.from_osm.toLocaleString()} OSM</span> + ` +
+        `<span style="color:#7dd3fc">${hm.from_maxar.toLocaleString()} Maxar</span> • ` +
+        `${hm.heights_inherited} alturas herdadas • ${hm.blocks_subdivided} quarteirão(ões) subdividido(s).`;
+    }
   } else {
-    kpiMeanHeight.textContent = "N/D";
-    kpiMaxHeight.textContent = "Sem dados de altura";
+    hybridRulesBox.classList.add("hidden");
   }
 
-  if (s.mean_confidence !== null && s.mean_confidence !== undefined) {
-    kpiMeanConf.textContent = `${(s.mean_confidence * 100).toFixed(1)}%`;
-    kpiConfCov.textContent = `${s.confidence_available_count.toLocaleString()} com score`;
-  } else {
-    kpiMeanConf.textContent = "N/D";
-    kpiConfCov.textContent = "Sem scores";
-  }
+  // Choose initial active view
+  const initialView =
+    hasHybrid ? "hybrid" : hasOsm ? "osm" : "maxar";
+  activeSourceView = initialView;
+  sourceTabs.forEach((b) =>
+    b.classList.toggle("active", b.dataset.src === activeSourceView)
+  );
+  updateKpisForActiveView();
 
-  renderHistogram(histArea, s.area_histogram || []);
-  renderHistogram(histHeight, s.height_histogram || [], "height-bar");
-
+  // Populate post-extraction re-export controls
   const f = job.filters || {};
   reMinArea.value = f.min_area_m2 ?? "";
   reMaxArea.value = f.max_area_m2 ?? "";
@@ -1567,74 +1878,62 @@ function populateAnalysisPanel(job) {
   reIncUnknownH.checked = f.include_unknown_height !== false;
   reIncUnknownC.checked = f.include_unknown_confidence !== false;
 
+  reExportSource.value = hasMaxar && hasOsm ? "all_layers" : initialView;
+  reFormat.disabled = reExportSource.value === "all_layers";
   reFormat.value = job.output_format || "gpkg";
   reCrs.value = job.target_crs || "EPSG:4326";
   reAddMetrics.checked = job.add_metrics !== false;
   anDownloadBtn.href = `/api/jobs/${job.job_id}/download`;
+  updateBundleDownloadLink();
   reexportMsg.textContent = "";
 }
 
-// OpenStreetMap Gap Analysis (Overpass API)
-osmCompareBtn.addEventListener("click", async () => {
+// Fetch OSM on demand for a previously Maxar-only job
+fetchOsmLaterBtn.addEventListener("click", async () => {
   if (!loadedJob) return;
-  osmCompareBtn.disabled = true;
-  osmCompareBtn.textContent = "A consultar Overpass API...";
-  osmStatusMsg.textContent = "A obter edifícios do OpenStreetMap para esta área...";
+  fetchOsmLaterBtn.disabled = true;
+  fetchOsmLaterBtn.textContent = "A descarregar OSM (Overpass)...";
+  osmFallbackMsg.textContent = "A consultar OpenStreetMap e construir camada Mista...";
 
   try {
-    const res = await fetch(`/api/jobs/${loadedJob.job_id}/osm-compare`, {
+    const res = await fetch(`/api/jobs/${loadedJob.job_id}/fetch-osm`, {
       method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        hybrid_strategy: hybStrategy.value,
+        overlap_threshold: (parseInt(hybOverlap.value, 10) || 25) / 100.0,
+        prefer_subdivided: hybSubdivide.checked,
+      }),
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || "Erro ao comparar com OSM.");
+    const updatedJob = await res.json();
+    if (!res.ok) throw new Error(updatedJob.detail || "Erro ao carregar OSM.");
 
-    const s = data.summary;
-    osmMissingCount.textContent = s.missing_in_osm_count.toLocaleString();
-    osmMappedCount.textContent = s.mapped_in_osm_count.toLocaleString();
-    osmCovPct.textContent = `${s.osm_coverage_pct}% no OSM`;
-    osmRawCount.textContent = s.osm_count.toLocaleString();
-    osmMissingDownload.href = `/api/jobs/${loadedJob.job_id}/osm-missing-download`;
-    osmResultsBox.classList.remove("hidden");
-    osmStatusMsg.textContent = `Comparação concluída (${s.maxar_count.toLocaleString()} Maxar vs ${s.osm_count.toLocaleString()} OSM).`;
-
-    // Update map sources & auto-switch to OSM Gap color mode
-    setSourceData("footprints", data.classified_geojson);
-    setSourceData("osm-buildings", data.osm_geojson);
-    safeSetLayout(
-      "osm-outline",
-      "visibility",
-      toggleOsmLayer.checked ? "visible" : "none"
-    );
-    colorBySelect.value = "osm_gap";
-    applyColorStyling("osm_gap");
+    await openJobInWorkspace(updatedJob, true);
+    loadHistory();
   } catch (err) {
-    osmStatusMsg.textContent = `Erro: ${err.message}`;
+    osmFallbackMsg.textContent = `Não foi possível obter OSM agora: ${err.message}`;
   } finally {
-    osmCompareBtn.disabled = false;
-    osmCompareBtn.textContent = "Comparar com OSM (Overpass)";
+    fetchOsmLaterBtn.disabled = false;
+    fetchOsmLaterBtn.textContent = "+ Carregar OSM para esta AOI";
   }
 });
 
-toggleOsmLayer.addEventListener("change", () => {
-  safeSetLayout(
-    "osm-outline",
-    "visibility",
-    toggleOsmLayer.checked ? "visible" : "none"
-  );
-});
-
-// Post-extraction Re-export
-reexportBtn.addEventListener("click", async () => {
+// Recalculate Hybrid Conflation Rules
+async function runReexportOrHybridRecalc(customExportSource = null) {
   if (!loadedJob) return;
   reexportBtn.disabled = true;
-  reexportBtn.textContent = "A re-exportar...";
-  reexportMsg.textContent = "";
+  hybRecalcBtn.disabled = true;
+  reexportMsg.textContent = "A processar...";
 
   const confPct = parseInt(reMinConf.value, 10) || 0;
   const payload = {
     output_format: reFormat.value,
     target_crs: reCrs.value,
     add_metrics: reAddMetrics.checked,
+    export_source: customExportSource || reExportSource.value,
+    hybrid_strategy: hybStrategy.value,
+    overlap_threshold: (parseInt(hybOverlap.value, 10) || 25) / 100.0,
+    prefer_subdivided: hybSubdivide.checked,
     filters: {
       min_area_m2: parseOptionalFloat(reMinArea),
       max_area_m2: parseOptionalFloat(reMaxArea),
@@ -1655,110 +1954,70 @@ reexportBtn.addEventListener("click", async () => {
     const updatedJob = await res.json();
     if (!res.ok) throw new Error(updatedJob.detail || "Erro ao re-exportar.");
 
+    const prevView = activeSourceView;
     populateAnalysisPanel(updatedJob);
-    await loadPreviewOnMap(updatedJob.job_id, false);
+    await loadAllPreviewsForJob(updatedJob, false);
+    setActiveSourceView(
+      getAvailableSources(updatedJob).includes(prevView) || prevView === "both"
+        ? prevView
+        : activeSourceView
+    );
     loadHistory();
-    reexportMsg.textContent = `✓ Atualizado: ${updatedJob.result.feature_count.toLocaleString()} edifícios (${updatedJob.output_format.toUpperCase()} • ${updatedJob.result.resolved_crs}).`;
+
+    const bundleTxt = updatedJob.result.bundle_layers
+      ? ` (${updatedJob.result.bundle_layers.join(", ")})`
+      : "";
+    reexportMsg.textContent = `✓ Atualizado: ${updatedJob.output_format.toUpperCase()} • ${updatedJob.result.resolved_crs}${bundleTxt}.`;
   } catch (err) {
     reexportMsg.textContent = `Erro: ${err.message}`;
   } finally {
     reexportBtn.disabled = false;
-    reexportBtn.textContent = "Aplicar & Re-exportar";
+    hybRecalcBtn.disabled = false;
+  }
+}
+
+reexportBtn.addEventListener("click", () => runReexportOrHybridRecalc());
+hybRecalcBtn.addEventListener("click", () => runReexportOrHybridRecalc("hybrid"));
+
+// OpenStreetMap Gap Analysis
+osmCompareBtn.addEventListener("click", async () => {
+  if (!loadedJob) return;
+  osmCompareBtn.disabled = true;
+  osmCompareBtn.textContent = "A analisar Gap OSM...";
+  osmStatusMsg.textContent = "A cruzar edifícios Maxar vs OpenStreetMap...";
+
+  try {
+    const res = await fetch(`/api/jobs/${loadedJob.job_id}/osm-compare`, { method: "POST" });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Erro ao comparar com OSM.");
+
+    const s = data.summary;
+    osmMissingCount.textContent = s.missing_in_osm_count.toLocaleString();
+    osmMappedCount.textContent = s.mapped_in_osm_count.toLocaleString();
+    osmCovPct.textContent = `${s.osm_coverage_pct}% no OSM`;
+    osmRawCount.textContent = s.osm_count.toLocaleString();
+    osmMissingDownload.href = `/api/jobs/${loadedJob.job_id}/osm-missing-download`;
+    osmResultsBox.classList.remove("hidden");
+    osmStatusMsg.textContent = `Concluído (${s.maxar_count.toLocaleString()} Maxar vs ${s.osm_count.toLocaleString()} OSM).`;
+
+    setSourceData("footprints", data.classified_geojson);
+    setSourceData("osm-buildings", data.osm_geojson);
+    safeSetLayout("osm-overlay-fill", "visibility", "none");
+    safeSetLayout("osm-outline", "visibility", toggleOsmLayer.checked ? "visible" : "none");
+    safeSetPaint("osm-outline", "line-color", "#ffffff");
+    colorBySelect.value = "osm_gap";
+    applyColorStyling("osm_gap");
+  } catch (err) {
+    osmStatusMsg.textContent = `Erro: ${err.message}`;
+  } finally {
+    osmCompareBtn.disabled = false;
+    osmCompareBtn.textContent = "Detetar Edifícios em Falta no OSM";
   }
 });
 
-// ================= PERSISTENT HISTORY =================
-async function loadHistory() {
-  try {
-    const res = await fetch("/api/jobs");
-    const data = await res.json();
-    const list = data.jobs || [];
-    historyCountBadge.textContent = list.length;
-
-    historyList.innerHTML = "";
-    if (list.length === 0) {
-      historyList.innerHTML = `<div class="panel empty-state"><span class="hint">Ainda não existem extrações guardadas.</span></div>`;
-      return;
-    }
-
-    for (const item of list) {
-      const card = document.createElement("div");
-      card.className = `history-card${loadedJob && loadedJob.job_id === item.job_id ? " active-card" : ""}`;
-
-      const dt = item.created_at
-        ? new Date(item.created_at).toLocaleString("pt-PT", {
-            dateStyle: "short",
-            timeStyle: "short",
-          })
-        : "";
-      const countTxt = item.result
-        ? `${item.result.feature_count.toLocaleString()} edifícios`
-        : item.message || item.status;
-      const areaTxt = item.result?.stats
-        ? ` • ${Math.round(item.result.stats.total_area_m2).toLocaleString()} m²`
-        : "";
-      const crsTxt = item.resolved_crs || item.target_crs || "";
-
-      card.innerHTML = `
-        <div class="panel-row-between">
-          <span class="history-title">${item.label || item.job_id}</span>
-          <span class="badge ${item.status}">${item.status}</span>
-        </div>
-        <div class="history-meta">
-          ${dt} • ${(item.output_format || "").toUpperCase()} (${crsTxt})<br>
-          ${countTxt}${areaTxt}
-        </div>
-        <div class="history-actions">
-          ${item.status === "completed" ? `<button type="button" class="btn-open">Abrir</button>` : ""}
-          ${item.status === "completed" ? `<a href="/api/jobs/${item.job_id}/download" download>Descarregar</a>` : ""}
-          <button type="button" class="btn-del" title="Apagar">🗑</button>
-        </div>
-      `;
-
-      const openBtn = card.querySelector(".btn-open");
-      if (openBtn) {
-        openBtn.addEventListener("click", async () => {
-          const fullRes = await fetch(`/api/jobs/${item.job_id}`);
-          const fullJob = await fullRes.json();
-          await openJobInWorkspace(fullJob, true);
-        });
-      }
-
-      const delBtn = card.querySelector(".btn-del");
-      delBtn.addEventListener("click", async () => {
-        await fetch(`/api/jobs/${item.job_id}`, { method: "DELETE" });
-        if (loadedJob && loadedJob.job_id === item.job_id) {
-          loadedJob = null;
-          setSourceData("footprints", EMPTY_FC);
-          setSourceData("osm-buildings", EMPTY_FC);
-          setSourceData("urban-grid", EMPTY_FC);
-          analysisEmpty.classList.remove("hidden");
-          analysisContent.classList.add("hidden");
-        }
-        loadHistory();
-      });
-
-      historyList.appendChild(card);
-    }
-  } catch (err) {
-    historyList.innerHTML = `<div class="hint">Erro ao carregar histórico: ${err.message}</div>`;
-  }
-}
-
-refreshHistoryBtn.addEventListener("click", loadHistory);
-
-async function openJobInWorkspace(job, switchToAnalysis = true) {
-  if (job.aoi_geojson) {
-    setAoiGeometry(job.aoi_geojson, job.label || "AOI", false, false);
-  }
-  populateAnalysisPanel(job);
-  if (colorBySelect.value === "osm_gap") {
-    colorBySelect.value = "uniform";
-    applyColorStyling("uniform");
-  }
-  await loadPreviewOnMap(job.job_id, true);
-  if (switchToAnalysis) switchMainTab("analysis");
-}
+toggleOsmLayer.addEventListener("change", () => {
+  safeSetLayout("osm-outline", "visibility", toggleOsmLayer.checked ? "visible" : "none");
+});
 
 // ================= PRELIMINARY URBAN DENSITY & MORPHOLOGY =================
 function buildUrbanColorExpression(metric) {
@@ -1767,14 +2026,10 @@ function buildUrbanColorExpression(metric) {
       "step",
       ["coalesce", ["get", "io_pct"], 0],
       "rgba(15, 23, 42, 0.25)",
-      0.1,
-      "#38bdf8",
-      5,
-      "#22c55e",
-      15,
-      "#f59e0b",
-      35,
-      "#ef4444",
+      0.1, "#38bdf8",
+      5, "#22c55e",
+      15, "#f59e0b",
+      35, "#ef4444",
     ];
   }
   if (metric === "buildings_per_ha") {
@@ -1782,14 +2037,10 @@ function buildUrbanColorExpression(metric) {
       "step",
       ["coalesce", ["get", "buildings_per_ha"], 0],
       "rgba(15, 23, 42, 0.25)",
-      0.1,
-      "#38bdf8",
-      5,
-      "#22c55e",
-      15,
-      "#f59e0b",
-      30,
-      "#ef4444",
+      0.1, "#38bdf8",
+      5, "#22c55e",
+      15, "#f59e0b",
+      30, "#ef4444",
     ];
   }
   if (metric === "volume_per_ha") {
@@ -1797,29 +2048,20 @@ function buildUrbanColorExpression(metric) {
       "step",
       ["coalesce", ["get", "volume_per_ha"], 0],
       "rgba(15, 23, 42, 0.25)",
-      1,
-      "#38bdf8",
-      2500,
-      "#22c55e",
-      8000,
-      "#f59e0b",
-      20000,
-      "#ef4444",
+      1, "#38bdf8",
+      2500, "#22c55e",
+      8000, "#f59e0b",
+      20000, "#ef4444",
     ];
   }
-  // Default: iu_far
   return [
     "step",
     ["coalesce", ["get", "iu_far"], 0],
     "rgba(15, 23, 42, 0.25)",
-    0.01,
-    "#38bdf8",
-    0.1,
-    "#22c55e",
-    0.35,
-    "#f59e0b",
-    1.0,
-    "#ef4444",
+    0.01, "#38bdf8",
+    0.1, "#22c55e",
+    0.35, "#f59e0b",
+    1.0, "#ef4444",
   ];
 }
 
@@ -1880,11 +2122,13 @@ const MORPH_COLORS = {
 
 urbanRunBtn.addEventListener("click", async () => {
   if (!loadedJob) return;
+  const effSrc = getEffectiveSingleSource(activeSourceView);
   urbanRunBtn.disabled = true;
   urbanRunBtn.textContent = "A calcular densidade...";
-  urbanStatusMsg.textContent = "A gerar indicadores PDM e grelha métrica UTM...";
+  urbanStatusMsg.textContent = `A calcular indicadores PDM sobre a camada ${effSrc.toUpperCase()}...`;
 
   const payload = {
+    source: effSrc,
     floor_height_m: parseFloat(urbFloorH.value) || 3.0,
     default_floors: parseInt(urbDefFloors.value, 10) || 1,
     cell_size_m: parseInt(urbCellSize.value, 10) || 100,
@@ -1900,21 +2144,18 @@ urbanRunBtn.addEventListener("click", async () => {
     if (!res.ok) throw new Error(data.detail || "Falha no cálculo urbanístico.");
 
     const s = data.summary;
-    urbanFabricClass.textContent = s.fabric_class;
+    urbanFabricClass.textContent = `${s.fabric_class} (${s.source.toUpperCase()})`;
     urbanAreaBadge.textContent = `${s.reference_area_ha.toFixed(2)} ha`;
     urbanFabricDesc.textContent = s.fabric_description;
 
     const srcNote =
       s.area_source === "aoi"
-        ? `Área de referência: polígono AOI (${s.utm_crs}).`
-        : `Sem AOI definida — usada envolvente convexa dos edifícios (${s.utm_crs}).`;
-    const gridNote =
-      s.resolved_cell_size_m !== s.requested_cell_size_m
-        ? ` Grelha ajustada para ${s.resolved_cell_size_m}×${s.resolved_cell_size_m} m.`
-        : ` Grelha ${s.resolved_cell_size_m}×${s.resolved_cell_size_m} m (${s.grid_cells_count} células).`;
+        ? `Ref.: AOI (${s.utm_crs}).`
+        : `Sem AOI — envolvente convexa (${s.utm_crs}).`;
     urbanReliability.textContent =
-      `Análise preliminar: ${s.height_reliability_pct}% dos edifícios com altura real por satélite ` +
-      `(restantes com ${s.default_floors} piso(s) × ${s.floor_height_m}m). ${srcNote}${gridNote}`;
+      `Fiabilidade (${s.height_reliability_pct}% observados): ${s.levels_known_count} c/ pisos reais OSM, ` +
+      `${s.height_known_count} c/ altura satélite, restantes c/ ${s.default_floors} piso(s) × ${s.floor_height_m}m. ` +
+      `${srcNote} Grelha ${s.resolved_cell_size_m}m (${s.grid_cells_count} células).`;
 
     urbIo.textContent = `${s.io_pct.toFixed(2)}%`;
     urbIoDec.textContent = `Índice: ${s.io_ratio.toFixed(3)}`;
@@ -1925,7 +2166,6 @@ urbanRunBtn.addEventListener("click", async () => {
     urbBHa.textContent = `${s.buildings_per_ha.toFixed(1)} edif./ha`;
     urbVolHa.textContent = `Vol: ${Math.round(s.volume_per_ha).toLocaleString()} m³/ha`;
 
-    // Render morphological bar & legend
     urbanMorphBar.innerHTML = "";
     urbanMorphLegend.innerHTML = "";
     for (const m of data.morphology || []) {
@@ -1951,7 +2191,7 @@ urbanRunBtn.addEventListener("click", async () => {
     urbDlCsv.href = `/api/jobs/${loadedJob.job_id}/urban-density-download?fmt=csv`;
 
     urbanResultsBox.classList.remove("hidden");
-    urbanStatusMsg.textContent = `✓ Concluído (${s.grid_cells_count} células geradas — clica numa célula no mapa para detalhes).`;
+    urbanStatusMsg.textContent = `✓ Grelha ${s.source.toUpperCase()} pronta (também incluída no Pacote .GPKG Completo!).`;
 
     setSourceData("urban-grid", data.grid_geojson);
     toggleUrbanGrid.checked = true;
@@ -1967,6 +2207,125 @@ urbanRunBtn.addEventListener("click", async () => {
 toggleUrbanGrid.addEventListener("change", applyUrbanGridVisibilityAndStyle);
 urbanGridMetric.addEventListener("change", applyUrbanGridVisibilityAndStyle);
 
+// ================= PERSISTENT HISTORY =================
+async function loadHistory() {
+  try {
+    const res = await fetch("/api/jobs");
+    const data = await res.json();
+    const list = data.jobs || [];
+    historyCountBadge.textContent = list.length;
+
+    historyList.innerHTML = "";
+    if (list.length === 0) {
+      historyList.innerHTML = `<div class="panel empty-state"><span class="hint">Ainda não existem extrações guardadas.</span></div>`;
+      return;
+    }
+
+    for (const item of list) {
+      const card = document.createElement("div");
+      card.className = `history-card${loadedJob && loadedJob.job_id === item.job_id ? " active-card" : ""}`;
+
+      const dt = item.created_at
+        ? new Date(item.created_at).toLocaleString("pt-PT", { dateStyle: "short", timeStyle: "short" })
+        : "";
+      const avail = (item.result?.available_sources || [item.data_source || "maxar"])
+        .map((s) => s.toUpperCase())
+        .join("+");
+      const countTxt = item.result
+        ? `${item.result.feature_count.toLocaleString()} edifícios`
+        : item.message || item.status;
+      const crsTxt = item.resolved_crs || item.target_crs || "";
+
+      card.innerHTML = `
+        <div class="panel-row-between">
+          <span class="history-title">${item.label || item.job_id}</span>
+          <span class="badge ${item.status}">${item.status}</span>
+        </div>
+        <div class="history-meta">
+          ${dt} • ${avail} • ${(item.output_format || "").toUpperCase()} (${crsTxt})<br>
+          ${countTxt}
+        </div>
+        <div class="history-actions">
+          ${item.status === "completed" ? `<button type="button" class="btn-open">Abrir</button>` : ""}
+          ${item.status === "completed" ? `<a href="/api/jobs/${item.job_id}/download" download>Descarregar</a>` : ""}
+          <button type="button" class="btn-del" title="Apagar">🗑</button>
+        </div>
+      `;
+
+      const openBtn = card.querySelector(".btn-open");
+      if (openBtn) {
+        openBtn.addEventListener("click", async () => {
+          const fullRes = await fetch(`/api/jobs/${item.job_id}`);
+          const fullJob = await fullRes.json();
+          await openJobInWorkspace(fullJob, true);
+        });
+      }
+
+      const delBtn = card.querySelector(".btn-del");
+      delBtn.addEventListener("click", async () => {
+        await fetch(`/api/jobs/${item.job_id}`, { method: "DELETE" });
+        if (loadedJob && loadedJob.job_id === item.job_id) {
+          loadedJob = null;
+          previewCache = { maxar: null, osm: null, hybrid: null };
+          setSourceData("footprints", EMPTY_FC);
+          setSourceData("osm-buildings", EMPTY_FC);
+          setSourceData("urban-grid", EMPTY_FC);
+          setSwipeActive(false);
+          analysisEmpty.classList.remove("hidden");
+          analysisContent.classList.add("hidden");
+        }
+        loadHistory();
+      });
+
+      historyList.appendChild(card);
+    }
+  } catch (err) {
+    historyList.innerHTML = `<div class="hint">Erro ao carregar histórico: ${err.message}</div>`;
+  }
+}
+
+refreshHistoryBtn.addEventListener("click", loadHistory);
+
+async function loadAllPreviewsForJob(job, fitBounds = true) {
+  previewCache = { maxar: null, osm: null, hybrid: null };
+  const avail = getAvailableSources(job);
+  const ts = Date.now();
+
+  await Promise.all(
+    avail.map(async (src) => {
+      try {
+        const res = await fetch(`/api/jobs/${job.job_id}/preview?source=${src}&t=${ts}`);
+        if (res.ok) previewCache[src] = await res.json();
+      } catch (err) {
+        console.error(`Failed loading ${src} preview:`, err);
+      }
+    })
+  );
+
+  // Fallback for legacy jobs
+  if (!previewCache.maxar && !previewCache.osm && !previewCache.hybrid) {
+    try {
+      const res = await fetch(`/api/jobs/${job.job_id}/preview?t=${ts}`);
+      if (res.ok) previewCache.maxar = await res.json();
+    } catch {}
+  }
+
+  renderActiveSourceOnMap();
+  if (isSwipeActive) applySwipeVisualState();
+
+  const fitTarget = previewCache[getEffectiveSingleSource(activeSourceView)] || previewCache.maxar || previewCache.osm;
+  if (fitBounds && fitTarget) fitGeoJson(fitTarget, 40);
+}
+
+async function openJobInWorkspace(job, switchToAnalysis = true) {
+  if (job.aoi_geojson) {
+    setAoiGeometry(job.aoi_geojson, job.label || "AOI", false, false);
+  }
+  populateAnalysisPanel(job);
+  await loadAllPreviewsForJob(job, true);
+  if (switchToAnalysis) switchMainTab("analysis");
+}
+
 // ================= DYNAMIC COLOR STYLING & LEGEND =================
 function applyColorStyling(mode) {
   updateLegend(mode);
@@ -1977,7 +2336,13 @@ function applyColorStyling(mode) {
 }
 
 function updateLegend(mode) {
-  if (mode === "height") {
+  if (mode === "source" || mode === "both_overlay" || mode === "swipe_dual") {
+    mapLegend.innerHTML = `
+      <div class="legend-item"><span class="swatch" style="background:#22c55e"></span> OpenStreetMap (OSM)</div>
+      <div class="legend-item"><span class="swatch" style="background:#38bdf8"></span> Maxar / Microsoft ML</div>
+      <div class="legend-item"><span class="swatch swatch-aoi"></span> AOI</div>
+    `;
+  } else if (mode === "height") {
     mapLegend.innerHTML = `
       <div class="legend-item"><span class="swatch" style="background:#64748b"></span> N/D</div>
       <div class="legend-item"><span class="swatch" style="background:#38bdf8"></span> &lt;5m</div>
@@ -2018,18 +2383,6 @@ function updateLegend(mode) {
 
 colorBySelect.addEventListener("change", () => applyColorStyling(colorBySelect.value));
 
-async function loadPreviewOnMap(jobId, fitBounds = true) {
-  try {
-    const res = await fetch(`/api/jobs/${jobId}/preview?t=${Date.now()}`);
-    if (!res.ok) return;
-    const geojson = await res.json();
-    setSourceData("footprints", geojson);
-    if (fitBounds) fitGeoJson(geojson, 40);
-  } catch (err) {
-    console.error("Failed to load preview:", err);
-  }
-}
-
 // ================= FLOATING TOOLTIPS ([data-tip]) =================
 function showTooltipFor(el) {
   const text = el.getAttribute("data-tip");
@@ -2042,13 +2395,9 @@ function showTooltipFor(el) {
   let left = rect.right + 10;
   let top = rect.top - 4;
 
-  if (left + ttRect.width > window.innerWidth - 12) {
-    left = rect.left - ttRect.width - 10;
-  }
+  if (left + ttRect.width > window.innerWidth - 12) left = rect.left - ttRect.width - 10;
   if (left < 12) left = 12;
-  if (top + ttRect.height > window.innerHeight - 12) {
-    top = window.innerHeight - ttRect.height - 12;
-  }
+  if (top + ttRect.height > window.innerHeight - 12) top = window.innerHeight - ttRect.height - 12;
   if (top < 12) top = 12;
 
   floatingTooltip.style.left = `${left}px`;
@@ -2094,15 +2443,15 @@ guideModal.addEventListener("click", (e) => {
 // ================= INTERACTIVE STARTUP TUTORIAL (AUTO-STARTS EVERY RUN) =================
 const TUTORIAL_STEPS = [
   {
-    title: "Bem-vindo ao Maxar Footprints Studio",
+    title: "Bem-vindo ao Maxar + OSM Studio (v4.0)",
     target: null,
     tab: "extract",
     body: `
-      <p>Esta aplicação permite extrair, recortar, analisar e visualizar em <b>3D</b> edifícios do dataset global da Microsoft/Maxar — tudo sem precisar de API keys.</p>
+      <p>Plataforma GIS 3D com <b>Modelo Dual Não-Destrutivo</b>: preserva na íntegra tanto os edifícios <b>Maxar/Microsoft ML</b> como os do <b>OpenStreetMap</b> — 100% sem API keys.</p>
       <ul>
-        <li><b>1. Selecionar:</b> define uma área (AOI) por pesquisa, desenho no mapa ou ficheiro GIS.</li>
-        <li><b>2. Extrair:</b> escolhe filtros, formato (<code>.gpkg</code>, <code>.parquet</code>, <code>.shp.zip</code>...) e CRS (<code>EPSG:3763</code>, <code>UTM</code>).</li>
-        <li><b>3. Analisar:</b> explora 3D, Cortina comparativa, <b>Densidade Urbanística (I<sub>o</sub>/I<sub>u</sub>)</b> e <b>OSM Gap</b>.</li>
+        <li><b>1. Extrair:</b> define uma AOI e extrai Maxar + OSM em simultâneo (com fallback automático para Maxar se a Overpass falhar).</li>
+        <li><b>2. Comparar &amp; Fundir:</b> alterna entre <b>Maxar</b>, <b>OSM</b>, <b>Ambos</b> e <b>Misto</b>, e usa a <b>Cortina OSM ⇄ Maxar</b>.</li>
+        <li><b>3. Analisar &amp; Exportar:</b> calcula <b>Densidade Urbanística (I<sub>o</sub>/I<sub>u</sub>)</b> com pisos reais OSM e exporta um <b>.GPKG multi-camada</b> para QGIS.</li>
       </ul>
       <p class="hint">Usa as setas <b>← / →</b> do teclado ou os botões abaixo para percorrer o tutorial.</p>
     `,
@@ -2112,63 +2461,61 @@ const TUTORIAL_STEPS = [
     target: "#panel-aoi",
     tab: "extract",
     body: `
-      <p>Evita descarregar países inteiros escolhendo exatamente a tua zona de estudo:</p>
+      <p>Escolhe exatamente a tua zona de estudo:</p>
       <ul>
-        <li><b>Pesquisar Local (Nominatim):</b> escreve um concelho ou freguesia (ex: <i>Coimbra</i>) para carregar logo o polígono administrativo.</li>
-        <li><b>Desenhar no Mapa:</b> clica em <i>▭ Retângulo</i> ou <i>⬠ Polígono</i> diretamente sobre a imagem de satélite.</li>
-        <li><b>Upload:</b> carrega um <code>.geojson</code>, <code>.gpkg</code>, <code>.kml</code> ou Shapefile <code>.zip</code> e escolhe o modo de recorte (<b>Clip</b> recomendado).</li>
+        <li><b>Nominatim / OSM:</b> escreve um concelho ou freguesia (ex: <i>Coimbra</i>) para carregar o limite administrativo oficial.</li>
+        <li><b>Desenhar no Mapa:</b> clica em <i>▭ Retângulo</i> ou <i>⬠ Polígono</i> sobre a imagem de satélite.</li>
+        <li><b>Upload:</b> carrega <code>.geojson</code>, <code>.gpkg</code>, <code>.kml</code> ou Shapefile <code>.zip</code> com modo <b>Clip</b> exato.</li>
       </ul>
     `,
   },
   {
-    title: "Passo 2 — Filtros, Formatos GIS, CRS e Cache",
+    title: "Passo 2 — Fonte Dual (Misto), Filtros e Pacote .GPKG",
     target: "#panel-export",
     tab: "extract",
     body: `
-      <p>Antes de clicar em <b>Iniciar Extração</b>, a grelha <b>QuadKey</b> mostra quantos tiles serão usados e o tempo estimado.</p>
+      <p>No seletor <b>Fonte de Dados</b> escolhe <b>Misto (Maxar + OSM)</b>, <b>Só Maxar</b> ou <b>Só OSM</b>:</p>
       <ul>
-        <li><b>Filtros de Atributos:</b> remove ruído (ex: área &lt; 15 m²) ou filtra por confiança e altura.</li>
-        <li><b>CRS &amp; Formatos:</b> exporta em <code>EPSG:3763</code> (PT-TM06), <code>UTM Automático</code> ou <code>WGS84</code> para 6 formatos GIS modernos.</li>
-        <li><b>Cache &amp; Cancelar:</b> os tiles ficam em cache local para reutilização instantânea e podes cancelar a qualquer momento.</li>
+        <li>No modo <b>Misto</b>, se a área exceder ~20 km ou a Overpass estiver offline, a extração continua normalmente com <b>Só Maxar</b> e podes carregar o OSM mais tarde na aba Análise.</li>
+        <li>Escolhe <code>EPSG:3763</code> (PT-TM06), <code>UTM Automático</code> ou <code>WGS84</code> e exporta em 6 formatos GIS (no <code>.gpkg</code> ficam logo todas as camadas!).</li>
       </ul>
     `,
   },
   {
-    title: "Passo 3 — Mapa WebGL 3D, Cortina e Medição",
+    title: "Passo 3 — Mapa WebGL 3D & Cortina OSM ⇄ Maxar",
     target: "#map-toolbar",
     tab: "extract",
     body: `
-      <p>A barra no topo direito do mapa dá-te controlo total sobre a visualização WebGL:</p>
+      <p>A barra no topo direito permite inspecionar qualidade visualmente:</p>
       <ul>
-        <li><b>3D:</b> extrude os edifícios pela altura real estimada (botão direito ou Ctrl+arrastar para rodar a câmara).</li>
-        <li><b>Cortina:</b> arrasta a barra vertical para comparar <b>Satélite Puro</b> vs <b>Footprints</b>.</li>
-        <li><b>📏 Dist. / 📐 Área:</b> mede distâncias e áreas geodésicas reais no terreno.</li>
-        <li><b>Cor &amp; Mapa Base:</b> colore por Altura, Área, Confiança ou OSM Gap e alterna entre <b>Satélite</b> e <b>OSM</b>.</li>
+        <li><b>Cortina:</b> ativa o modo <b>OSM ⇄ Maxar</b> para arrastar o divisor e comparar diretamente geometrias OSM (verde) vs Maxar (azul) em 2D ou 3D — ou <b>Satélite ⇄ Ativo</b>.</li>
+        <li><b>3D:</b> extrude edifícios usando pisos reais do OSM (<code>building:levels</code>) ou altura satélite Maxar.</li>
+        <li><b>📏 Dist. / 📐 Área &amp; Cor:</b> mede no terreno e colore por <i>Fonte</i>, <i>Altura</i>, <i>Área</i>, <i>Confiança</i> ou <i>OSM Gap</i>.</li>
       </ul>
     `,
   },
   {
-    title: "Passo 4 — Análise Métrica, Densidade Urbanística & OSM Gap",
+    title: "Passo 4 — Alternar Fontes, Densidade PDM & Multi-Camada",
     target: "#view-analysis",
     tab: "analysis",
     body: `
-      <p>Após cada extração (ou ao abrir um registo do Histórico), o separador <b>Análise</b> desbloqueia:</p>
+      <p>Na aba <b>Análise</b> tens controlo completo sobre os dois datasets:</p>
       <ul>
-        <li><b>Densidade Urbanística Preliminar:</b> calcula <b>I<sub>o</sub></b> (Ocupação), <b>I<sub>u</sub>/FAR</b> (Utilização), <b>ABC</b>, perfil morfológico e uma <b>grelha métrica de 1 ha</b> no mapa (exportável em <code>.gpkg</code>/<code>.geojson</code>/<code>.csv</code>).</li>
-        <li><b>OSM Gap Analysis:</b> identifica a vermelho os edifícios ainda ausentes no OpenStreetMap.</li>
-        <li><b>Re-exportação Instantânea:</b> ajusta filtros, formato ou CRS sem voltar a descarregar tiles.</li>
+        <li><b>Alternador [Maxar | OSM | Ambos | Misto]:</b> vê a tabela comparativa <b>Δ%</b> e ajusta as regras da fusão mista (incluindo deteção de quarteirões OSM).</li>
+        <li><b>Densidade Urbanística (PDM):</b> calcula <b>I<sub>o</sub></b>, <b>I<sub>u</sub>/FAR</b>, <b>ABC</b> e <b>grelha 1 ha</b> sobre a fonte que escolheres.</li>
+        <li><b>📦 Pacote .GPKG Completo:</b> baixa num único ficheiro QGIS todas as camadas (Maxar, OSM, Misto, Grelha PDM e AOI).</li>
       </ul>
     `,
   },
   {
-    title: "Passo 5 — Histórico Persistente & Documentação (?)",
+    title: "Passo 5 — Histórico SQLite & Documentação (?)",
     target: "#open-guide-btn",
     tab: "history",
     body: `
-      <p>Todas as tuas extrações ficam guardadas em <b>SQLite</b> no separador <b>Histórico</b> — mesmo depois de reiniciares o servidor.</p>
+      <p>Todas as extrações ficam guardadas em <b>SQLite</b> com ambas as camadas preservadas.</p>
       <ul>
-        <li>Passa o rato ou clica em qualquer ícone <b>?</b> azul ao lado das opções para ler a sua explicação técnica.</li>
-        <li>Clica em <b>📖 Guia</b> no topo para consultar todas as fórmulas (I<sub>o</sub>, I<sub>u</sub>, ABC, CRS) ou em <b>? Tutorial</b> para rever este guia.</li>
+        <li>Passa o rato ou clica em qualquer ícone <b>?</b> azul ao lado das opções para ler a documentação técnica.</li>
+        <li>Clica em <b>📖 Guia</b> para consultar fórmulas e regras de fusão, ou em <b>? Tutorial</b> para rever este guia.</li>
       </ul>
     `,
   },
@@ -2187,7 +2534,6 @@ function positionTutorialStep() {
   tutorialNextBtn.textContent =
     tutorialIndex === TUTORIAL_STEPS.length - 1 ? "Começar a usar ✓" : "Seguinte →";
 
-  // Progress dots
   tutorialDots.innerHTML = "";
   TUTORIAL_STEPS.forEach((_, idx) => {
     const dot = document.createElement("span");
@@ -2215,7 +2561,6 @@ function positionTutorialStep() {
     tutorialSpotlight.style.height = `${spotH}px`;
     tutorialSpotlight.classList.remove("hidden");
 
-    // Place card cleanly next to spotlight without overlapping
     let cardLeft;
     let cardTop;
     if (rect.right + cardW + 24 < window.innerWidth) {
@@ -2262,11 +2607,8 @@ openTutorialBtn.addEventListener("click", startTutorial);
 tutorialSkipBtn.addEventListener("click", closeTutorial);
 tutorialPrevBtn.addEventListener("click", () => goToTutorialStep(tutorialIndex - 1));
 tutorialNextBtn.addEventListener("click", () => {
-  if (tutorialIndex >= TUTORIAL_STEPS.length - 1) {
-    closeTutorial();
-  } else {
-    goToTutorialStep(tutorialIndex + 1);
-  }
+  if (tutorialIndex >= TUTORIAL_STEPS.length - 1) closeTutorial();
+  else goToTutorialStep(tutorialIndex + 1);
 });
 
 window.addEventListener("resize", () => {
@@ -2274,18 +2616,27 @@ window.addEventListener("resize", () => {
 });
 
 window.addEventListener("keydown", (e) => {
-  if (!guideModal.classList.contains("hidden") && e.key === "Escape") {
-    closeGuideModal();
+  if (e.key === "Escape") {
+    if (!guideModal.classList.contains("hidden")) {
+      closeGuideModal();
+      return;
+    }
+    if (tutorialOpen) {
+      closeTutorial();
+      return;
+    }
+    clearInteraction(false);
     return;
   }
-  if (!tutorialOpen) return;
-  if (e.key === "Escape") {
-    closeTutorial();
-  } else if (e.key === "ArrowRight") {
-    if (tutorialIndex < TUTORIAL_STEPS.length - 1) goToTutorialStep(tutorialIndex + 1);
-    else closeTutorial();
-  } else if (e.key === "ArrowLeft") {
-    if (tutorialIndex > 0) goToTutorialStep(tutorialIndex - 1);
+  if (tutorialOpen) {
+    if (e.key === "ArrowRight") {
+      if (tutorialIndex < TUTORIAL_STEPS.length - 1) goToTutorialStep(tutorialIndex + 1);
+      else closeTutorial();
+    } else if (e.key === "ArrowLeft") {
+      if (tutorialIndex > 0) goToTutorialStep(tutorialIndex - 1);
+    }
+  } else if (e.key === "Enter" && interactionMode !== "none") {
+    finishInteraction();
   }
 });
 
@@ -2297,4 +2648,3 @@ updateStartButtonState();
 
 // Launch interactive onboarding tutorial automatically on every startup
 setTimeout(startTutorial, 250);
-
