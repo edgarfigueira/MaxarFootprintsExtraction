@@ -151,7 +151,7 @@ let hoverCoord = null;
 const sourceCache = {
   quadkeys: EMPTY_FC,
   aoi: EMPTY_FC,
-  osm: EMPTY_FC,
+  "osm-buildings": EMPTY_FC,
   footprints: EMPTY_FC,
   sketch: EMPTY_FC,
   measure: EMPTY_FC,
@@ -160,7 +160,7 @@ const sourceCache = {
 // ================= MAPLIBRE STYLE (100% API-KEY FREE) =================
 function buildBaseStyle(includeOsmSource = true) {
   const sources = {
-    satellite: {
+    "basemap-sat-tiles": {
       type: "raster",
       tiles: [
         "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
@@ -174,12 +174,12 @@ function buildBaseStyle(includeOsmSource = true) {
     {
       id: "basemap-satellite",
       type: "raster",
-      source: "satellite",
+      source: "basemap-sat-tiles",
       layout: { visibility: "visible" },
     },
   ];
   if (includeOsmSource) {
-    sources.osm = {
+    sources["basemap-osm-tiles"] = {
       type: "raster",
       tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
       tileSize: 256,
@@ -189,7 +189,7 @@ function buildBaseStyle(includeOsmSource = true) {
     layers.push({
       id: "basemap-osm",
       type: "raster",
-      source: "osm",
+      source: "basemap-osm-tiles",
       layout: { visibility: "none" },
     });
   }
@@ -283,17 +283,32 @@ function buildColorExpression(mode) {
 
 function setSourceData(name, geojson) {
   sourceCache[name] = geojson || EMPTY_FC;
-  if (mapReady && map.getSource(name)) {
-    map.getSource(name).setData(sourceCache[name]);
+  if (mapReady) {
+    const src = map.getSource(name);
+    if (src && typeof src.setData === "function") {
+      src.setData(sourceCache[name]);
+    }
+  }
+}
+
+function safeSetLayout(layerId, prop, value) {
+  if (mapReady && map.getLayer(layerId)) {
+    map.setLayoutProperty(layerId, prop, value);
+  }
+}
+
+function safeSetPaint(layerId, prop, value) {
+  if (mapReady && map.getLayer(layerId)) {
+    map.setPaintProperty(layerId, prop, value);
   }
 }
 
 map.on("load", () => {
-  mapReady = true;
-
   // Register all GeoJSON sources
   for (const name of Object.keys(sourceCache)) {
-    map.addSource(name, { type: "geojson", data: sourceCache[name] });
+    if (!map.getSource(name)) {
+      map.addSource(name, { type: "geojson", data: sourceCache[name] });
+    }
   }
 
   // 1. QuadKey Grid layers
@@ -341,7 +356,7 @@ map.on("load", () => {
   map.addLayer({
     id: "osm-outline",
     type: "line",
-    source: "osm",
+    source: "osm-buildings",
     layout: { visibility: "visible" },
     paint: {
       "line-color": "#ffffff",
@@ -449,7 +464,6 @@ map.on("load", () => {
       qkTooltip.remove();
       return;
     }
-    // Avoid covering building hover if a building is directly under cursor
     const bldgHits = map.queryRenderedFeatures(e.point, {
       layers: is3D ? ["footprints-3d"] : ["footprints-fill"],
     });
@@ -509,20 +523,25 @@ map.on("load", () => {
       if (interactionMode === "none") map.getCanvas().style.cursor = "";
     });
   }
+
+  // Mark map ready ONLY after every source and layer is registered
+  mapReady = true;
+  applyQuadkeyVisibility();
+  if (is3D) set3DMode(true);
 });
 
 // ================= BASEMAP SWITCHING (SATELLITE & OSM ONLY) =================
 document.querySelectorAll(".btn-chip[data-basemap]").forEach((btn) => {
   btn.addEventListener("click", () => {
     const key = btn.dataset.basemap;
-    if (key === currentBasemap || !mapReady) return;
+    if (key === currentBasemap) return;
     currentBasemap = key;
-    map.setLayoutProperty(
+    safeSetLayout(
       "basemap-satellite",
       "visibility",
       key === "satellite" ? "visible" : "none"
     );
-    map.setLayoutProperty(
+    safeSetLayout(
       "basemap-osm",
       "visibility",
       key === "osm" ? "visible" : "none"
@@ -539,9 +558,9 @@ function set3DMode(enable) {
   btnToggle3D.classList.toggle("active", is3D);
   if (!mapReady) return;
 
-  map.setLayoutProperty("footprints-fill", "visibility", is3D ? "none" : "visible");
-  map.setLayoutProperty("footprints-outline", "visibility", is3D ? "none" : "visible");
-  map.setLayoutProperty("footprints-3d", "visibility", is3D ? "visible" : "none");
+  safeSetLayout("footprints-fill", "visibility", is3D ? "none" : "visible");
+  safeSetLayout("footprints-outline", "visibility", is3D ? "none" : "visible");
+  safeSetLayout("footprints-3d", "visibility", is3D ? "visible" : "none");
 
   if (is3D) {
     map.easeTo({ pitch: 54, bearing: -18, duration: 700 });
@@ -1146,10 +1165,9 @@ async function refreshQuadkeys(payload, fitToQuadkeys = false) {
 }
 
 function applyQuadkeyVisibility() {
-  if (!mapReady) return;
   const vis = toggleQuadkeys.checked ? "visible" : "none";
-  map.setLayoutProperty("quadkeys-fill", "visibility", vis);
-  map.setLayoutProperty("quadkeys-line", "visibility", vis);
+  safeSetLayout("quadkeys-fill", "visibility", vis);
+  safeSetLayout("quadkeys-line", "visibility", vis);
 }
 
 toggleQuadkeys.addEventListener("change", applyQuadkeyVisibility);
@@ -1379,7 +1397,7 @@ function renderHistogram(container, bins, barClass = "") {
 function resetOsmUi() {
   osmStatusMsg.textContent = "";
   osmResultsBox.classList.add("hidden");
-  setSourceData("osm", EMPTY_FC);
+  setSourceData("osm-buildings", EMPTY_FC);
 }
 
 function populateAnalysisPanel(job) {
@@ -1484,14 +1502,12 @@ osmCompareBtn.addEventListener("click", async () => {
 
     // Update map sources & auto-switch to OSM Gap color mode
     setSourceData("footprints", data.classified_geojson);
-    setSourceData("osm", data.osm_geojson);
-    if (mapReady) {
-      map.setLayoutProperty(
-        "osm-outline",
-        "visibility",
-        toggleOsmLayer.checked ? "visible" : "none"
-      );
-    }
+    setSourceData("osm-buildings", data.osm_geojson);
+    safeSetLayout(
+      "osm-outline",
+      "visibility",
+      toggleOsmLayer.checked ? "visible" : "none"
+    );
     colorBySelect.value = "osm_gap";
     applyColorStyling("osm_gap");
   } catch (err) {
@@ -1503,8 +1519,7 @@ osmCompareBtn.addEventListener("click", async () => {
 });
 
 toggleOsmLayer.addEventListener("change", () => {
-  if (!mapReady) return;
-  map.setLayoutProperty(
+  safeSetLayout(
     "osm-outline",
     "visibility",
     toggleOsmLayer.checked ? "visible" : "none"
@@ -1618,7 +1633,7 @@ async function loadHistory() {
         if (loadedJob && loadedJob.job_id === item.job_id) {
           loadedJob = null;
           setSourceData("footprints", EMPTY_FC);
-          setSourceData("osm", EMPTY_FC);
+          setSourceData("osm-buildings", EMPTY_FC);
           analysisEmpty.classList.remove("hidden");
           analysisContent.classList.add("hidden");
         }
@@ -1650,11 +1665,10 @@ async function openJobInWorkspace(job, switchToAnalysis = true) {
 // ================= DYNAMIC COLOR STYLING & LEGEND =================
 function applyColorStyling(mode) {
   updateLegend(mode);
-  if (!mapReady) return;
   const expr = buildColorExpression(mode);
-  map.setPaintProperty("footprints-fill", "fill-color", expr);
-  map.setPaintProperty("footprints-outline", "line-color", expr);
-  map.setPaintProperty("footprints-3d", "fill-extrusion-color", expr);
+  safeSetPaint("footprints-fill", "fill-color", expr);
+  safeSetPaint("footprints-outline", "line-color", expr);
+  safeSetPaint("footprints-3d", "fill-extrusion-color", expr);
 }
 
 function updateLegend(mode) {
