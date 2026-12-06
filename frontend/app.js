@@ -662,11 +662,12 @@ map.on("load", () => {
 
     const p = e.features[0].properties || {};
     const nd = tr("nd_label");
+    const cellFabric = p.fabric_key ? tr(`fabric_${p.fabric_key}_title`) : (p.fabric_class || nd);
     buildingPopup
       .setLngLat(e.lngLat)
       .setHTML(
         `<b>${tr("pop_cell")} ${p.cell_id || ""}</b> (${p.cell_area_ha} ha • ${(p.source || "").toUpperCase()})<br>` +
-          `<b>${tr("pop_fabric")}:</b> ${p.fabric_class || nd}<br>` +
+          `<b>${tr("pop_fabric")}:</b> ${cellFabric}<br>` +
           `<b>${tr("pop_io")}:</b> ${p.io_pct}%<br>` +
           `<b>${tr("pop_iu")}:</b> ${p.iu_far}<br>` +
           `<b>${tr("pop_buildings")}:</b> ${p.buildings_count} (${p.buildings_per_ha}/ha)<br>` +
@@ -1810,6 +1811,14 @@ function renderHybridMetaSummary(hm) {
   });
 }
 
+function getOsmFallbackMessage(r) {
+  const st = r?.osm_status;
+  if (st === "skipped_no_aoi") return tr("osm_status_skipped_no_aoi");
+  if (st === "skipped_too_large") return tr("osm_status_skipped_too_large");
+  if (st === "failed") return tr("osm_status_failed");
+  return r?.osm_message || tr("osm_missing_default");
+}
+
 function populateAnalysisPanel(job) {
   loadedJob = job;
   const r = job.result;
@@ -1854,7 +1863,7 @@ function populateAnalysisPanel(job) {
   // Fallback banner when OSM is absent (allows loading OSM later!)
   if (!hasOsm) {
     osmMissingBanner.classList.remove("hidden");
-    osmFallbackMsg.textContent = r.osm_message || tr("osm_missing_default");
+    osmFallbackMsg.textContent = getOsmFallbackMessage(r);
   } else {
     osmMissingBanner.classList.add("hidden");
   }
@@ -2149,9 +2158,13 @@ const MORPH_COLORS = {
 function renderUrbanResults(data) {
   if (!data || !data.summary) return;
   const s = data.summary;
-  urbanFabricClass.textContent = `${s.fabric_class} (${s.source.toUpperCase()})`;
+  const fKey = s.fabric_key;
+  const fabricTitle = fKey ? tr(`fabric_${fKey}_title`) : s.fabric_class;
+  const fabricDesc = fKey ? tr(`fabric_${fKey}_desc`) : s.fabric_description;
+
+  urbanFabricClass.textContent = `${fabricTitle} (${s.source.toUpperCase()})`;
   urbanAreaBadge.textContent = `${s.reference_area_ha.toFixed(2)} ha`;
-  urbanFabricDesc.textContent = s.fabric_description;
+  urbanFabricDesc.textContent = fabricDesc;
 
   const srcNote =
     s.area_source === "aoi"
@@ -2188,18 +2201,19 @@ function renderUrbanResults(data) {
   urbanMorphLegend.innerHTML = "";
   for (const m of data.morphology || []) {
     const col = MORPH_COLORS[m.key] || "#38bdf8";
+    const morphLbl = m.key ? tr(`morph_${m.key}`) : m.label;
     if (m.pct > 0) {
       const seg = document.createElement("div");
       seg.className = "morph-seg";
       seg.style.width = `${m.pct}%`;
       seg.style.background = col;
-      seg.title = `${m.label}: ${m.count} (${m.pct}%)`;
+      seg.title = `${morphLbl}: ${m.count} (${m.pct}%)`;
       urbanMorphBar.appendChild(seg);
     }
     const row = document.createElement("div");
     row.className = "morph-row";
     row.innerHTML =
-      `<span class="morph-left"><span class="swatch" style="background:${col}"></span>${m.label}</span>` +
+      `<span class="morph-left"><span class="swatch" style="background:${col}"></span>${morphLbl}</span>` +
       `<strong>${m.count.toLocaleString()} (${m.pct}%)</strong>`;
     urbanMorphLegend.appendChild(row);
   }
@@ -2300,8 +2314,9 @@ async function loadHistory() {
       const avail = (item.result?.available_sources || [item.data_source || "maxar"])
         .map((s) => s.toUpperCase())
         .join("+");
+      const featCnt = item.result ? (item.result.feature_count ?? item.result.stats?.feature_count ?? 0) : 0;
       const countTxt = item.result
-        ? tr("hist_bldg_unit", { n: item.result.feature_count.toLocaleString() })
+        ? tr("hist_bldg_unit", { n: featCnt.toLocaleString() })
         : item.message || translateStatus(item.status);
       const crsTxt = item.resolved_crs || item.target_crs || "";
 
@@ -2684,8 +2699,8 @@ window.onLanguageChanged = () => {
       renderHybridMetaSummary(loadedJob.result.hybrid_meta);
     }
     updateKpisForActiveView();
-    if (!getAvailableSources(loadedJob).includes("osm") && !loadedJob.result.osm_message) {
-      osmFallbackMsg.textContent = tr("osm_missing_default");
+    if (!getAvailableSources(loadedJob).includes("osm")) {
+      osmFallbackMsg.textContent = getOsmFallbackMessage(loadedJob.result);
     }
   }
   if (lastUrbanData) {

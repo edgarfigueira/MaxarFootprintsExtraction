@@ -142,6 +142,9 @@ async def anonymous_session_middleware(request: Request, call_next):
             max_age=86400,
             path="/",
         )
+    if request.url.path == "/" or request.url.path.endswith((".html", ".js", ".css")):
+        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
     return response
 
 

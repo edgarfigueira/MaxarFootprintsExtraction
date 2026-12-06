@@ -1856,23 +1856,27 @@ def compare_job_with_osm(
     }
 
 
-def _classify_urban_fabric(io_pct: float, iu_far: float) -> tuple[str, str]:
+def _classify_urban_fabric(io_pct: float, iu_far: float) -> tuple[str, str, str]:
     if io_pct < 5.0 and iu_far < 0.10:
         return (
+            "rural",
             "Rural / Disperso",
             "Edificação muito espaçada, típica de solo rústico ou povoamento disperso.",
         )
     if io_pct < 15.0 and iu_far < 0.35:
         return (
+            "low",
             "Baixa Densidade",
             "Tecido predominantemente unifamiliar ou periurbano com amplos espaços livres.",
         )
     if io_pct < 35.0 and iu_far < 1.00:
         return (
+            "medium",
             "Média Densidade",
             "Tecido urbano misto (moradias em banda, pequeno coletivo ou serviços).",
         )
     return (
+        "high",
         "Alta Densidade / Consolidado",
         "Tecido urbano compacto/consolidado ou centro urbano com elevada edificabilidade.",
     )
@@ -1956,7 +1960,7 @@ def compute_urban_density(
     mean_floors = round(float(floors.mean()), 2)
     mean_height_used = round(float(heights_used.mean()), 2)
 
-    fabric_class, fabric_description = _classify_urban_fabric(io_pct, iu_far)
+    fabric_key, fabric_class, fabric_description = _classify_urban_fabric(io_pct, iu_far)
 
     morph_defs = [
         ("small", "Pequeno porte / Anexos (<50 m²)", 0.0, 50.0),
@@ -2051,7 +2055,7 @@ def compute_urban_density(
             c_iu_far = round(abc_m2 / cell_area_m2, 3)
             c_b_ha = round(b_cnt / cell_area_ha, 2)
             c_vol_ha = round(vol_m3 / cell_area_ha, 1)
-            c_class, _ = _classify_urban_fabric(c_io_pct, c_iu_far)
+            c_key, c_class, _ = _classify_urban_fabric(c_io_pct, c_iu_far)
 
             grid_rows.append(
                 {
@@ -2069,6 +2073,7 @@ def compute_urban_density(
                     "volume_per_ha": c_vol_ha,
                     "mean_height_m": m_h,
                     "mean_floors": m_fl,
+                    "fabric_key": c_key,
                     "fabric_class": c_class,
                     "geometry": geom_for_cell,
                 }
@@ -2108,6 +2113,7 @@ def compute_urban_density(
         "levels_known_count": levels_known_count,
         "height_known_count": height_known_count,
         "height_reliability_pct": observed_pct,
+        "fabric_key": fabric_key,
         "fabric_class": fabric_class,
         "fabric_description": fabric_description,
         "requested_cell_size_m": int(cell_size_m),
