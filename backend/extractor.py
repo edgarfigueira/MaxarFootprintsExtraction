@@ -49,10 +49,10 @@ DATASET_LINKS_URL = (
 
 OVERPASS_ENDPOINTS = [
     "https://overpass-api.de/api/interpreter",
+    "https://overpass.private.coffee/api/interpreter",
     "https://lz4.overpass-api.de/api/interpreter",
     "https://z.overpass-api.de/api/interpreter",
     "https://overpass.kumi.systems/api/interpreter",
-    "https://overpass.private.coffee/api/interpreter",
 ]
 
 OutputFormat = Literal["geojson", "gpkg", "shp", "parquet", "kml", "csv"]
@@ -537,7 +537,7 @@ def _fetch_osm_building_records(
                 endpoint,
                 data={"data": query},
                 headers={
-                    "User-Agent": "MaxarFootprintsExtraction/4.0 (https://github.com/edgarfigueira/MaxarFootprintsExtraction)",
+                    "User-Agent": "MaxarFootprintsExtraction/4.1 (edgarjunceiro@gmail.com; https://github.com/edgarfigueira/MaxarFootprintsExtraction)",
                     "Accept": "application/json",
                 },
                 timeout=35,

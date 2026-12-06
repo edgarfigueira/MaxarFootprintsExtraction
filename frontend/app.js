@@ -1317,7 +1317,53 @@ function clearAoi() {
 
 clearAoiBtn.addEventListener("click", clearAoi);
 
-// Nominatim Search
+// Nominatim Search (direct browser CORS first for real administrative polygons -> backend fallback)
+function bboxToPolygonGeojson(bbox) {
+  const [south, north, west, east] = bbox.map(Number);
+  return {
+    type: "Polygon",
+    coordinates: [
+      [
+        [west, south],
+        [east, south],
+        [east, north],
+        [west, north],
+        [west, south],
+      ],
+    ],
+  };
+}
+
+async function fetchDirectNominatim(query) {
+  const lang = typeof window.getCurrentLang === "function" ? window.getCurrentLang() : "pt";
+  const url =
+    `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(query)}` +
+    `&format=jsonv2&polygon_geojson=1&limit=6&accept-language=${encodeURIComponent(lang)}`;
+  const res = await fetch(url, { headers: { Accept: "application/json" } });
+  if (!res.ok) throw new Error(`Nominatim HTTP ${res.status}`);
+  const raw = await res.json();
+  if (!Array.isArray(raw)) return [];
+  const items = [];
+  for (const item of raw) {
+    let geojson = item.geojson;
+    const hasPolygon = Boolean(
+      geojson && (geojson.type === "Polygon" || geojson.type === "MultiPolygon")
+    );
+    if (!hasPolygon && Array.isArray(item.boundingbox) && item.boundingbox.length === 4) {
+      geojson = bboxToPolygonGeojson(item.boundingbox);
+    }
+    if (!geojson) continue;
+    items.push({
+      display_name: item.display_name || query,
+      category: item.category || "",
+      type: item.type || "",
+      has_polygon: hasPolygon,
+      geojson,
+    });
+  }
+  return items;
+}
+
 async function runGeocodeSearch() {
   const query = placeSearch.value.trim();
   if (query.length < 2) return;
@@ -1328,10 +1374,19 @@ async function runGeocodeSearch() {
   geocodeResults.classList.remove("hidden");
 
   try {
-    const res = await fetch(`/api/geocode?q=${encodeURIComponent(query)}`);
-    if (!res.ok) throw new Error(await res.text());
-    const data = await res.json();
-    const items = data.results || [];
+    let items = [];
+    try {
+      items = await fetchDirectNominatim(query);
+    } catch {
+      items = [];
+    }
+
+    if (items.length === 0) {
+      const res = await fetch(`/api/geocode?q=${encodeURIComponent(query)}`);
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json();
+      items = data.results || [];
+    }
 
     geocodeResults.innerHTML = "";
     if (items.length === 0) {

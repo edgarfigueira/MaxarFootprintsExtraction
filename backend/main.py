@@ -69,7 +69,7 @@ _jobs_lock = threading.Lock()
 
 NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
 NOMINATIM_HEADERS = {
-    "User-Agent": "MaxarFootprintsExtraction/4.1 (https://github.com/edgarfigueira/MaxarFootprintsExtraction)",
+    "User-Agent": "MaxarFootprintsExtraction/4.1 (edgarjunceiro@gmail.com; https://github.com/edgarfigueira/MaxarFootprintsExtraction)",
     "Accept-Language": "pt,en;q=0.8",
 }
 
@@ -337,12 +337,30 @@ def api_countries():
         raise HTTPException(status_code=502, detail=f"Failed to fetch countries: {exc}")
 
 
+def _fetch_osm_relation_polygon(osm_id: Any) -> dict[str, Any] | None:
+    """Fetch exact OSM administrative MultiPolygon/Polygon boundary for an OSM relation ID."""
+    try:
+        resp = requests.get(
+            f"https://polygons.openstreetmap.fr/get_geojson.py?id={int(osm_id)}&params=0",
+            headers={"User-Agent": NOMINATIM_HEADERS["User-Agent"]},
+            timeout=6,
+        )
+        if not resp.ok:
+            return None
+        geom = resp.json()
+        if isinstance(geom, dict) and geom.get("type") in ("Polygon", "MultiPolygon"):
+            return geom
+    except Exception:
+        pass
+    return None
+
+
 @app.get("/api/geocode")
 def api_geocode(q: str = Query(..., min_length=2)):
     results: list[dict[str, Any]] = []
     last_err: Exception | None = None
 
-    # 1. Primary: Nominatim (supports full administrative polygons)
+    # 1. Primary: Nominatim (full administrative polygons)
     try:
         resp = requests.get(
             NOMINATIM_URL,
@@ -380,9 +398,9 @@ def api_geocode(q: str = Query(..., min_length=2)):
             return {"results": results}
     except Exception as exc:
         last_err = exc
-        logger.warning("Nominatim geocode failed, trying Photon fallback: %s", exc)
+        logger.warning("Nominatim geocode failed, trying Photon + OSM Polygons fallback: %s", exc)
 
-    # 2. Fallback 1: Photon (Komoot) — OSM-based, cloud-friendly, zero API key
+    # 2. Fallback 1: Photon (Komoot) + real OSM relation polygon enrichment
     try:
         resp = requests.get(
             "https://photon.komoot.io/api/",
@@ -392,18 +410,44 @@ def api_geocode(q: str = Query(..., min_length=2)):
         )
         resp.raise_for_status()
         feats = resp.json().get("features", [])
+
+        rel_ids = {
+            int(f["properties"]["osm_id"])
+            for f in feats
+            if (f.get("properties") or {}).get("osm_type") == "R"
+            and (f.get("properties") or {}).get("osm_id")
+        }
+        poly_by_rel: dict[int, dict[str, Any]] = {}
+        if rel_ids:
+            with ThreadPoolExecutor(max_workers=min(6, len(rel_ids))) as pool:
+                futs = {pool.submit(_fetch_osm_relation_polygon, rid): rid for rid in rel_ids}
+                for fut, rid in futs.items():
+                    geom = fut.result()
+                    if geom:
+                        poly_by_rel[rid] = geom
+
         for feat in feats:
             props = feat.get("properties") or {}
             geom = feat.get("geometry") or {}
             coords = geom.get("coordinates") or []
-            ext = props.get("extent")  # [min_lon, max_lat, max_lon, min_lat]
-            if ext and len(ext) == 4:
-                geojson = _bbox_to_polygon_geojson([ext[3], ext[1], ext[0], ext[2]])
-            elif len(coords) >= 2:
-                lon, lat = float(coords[0]), float(coords[1])
-                d = 0.03
-                geojson = _bbox_to_polygon_geojson([lat - d, lat + d, lon - d, lon + d])
+            osm_type = props.get("osm_type")
+            osm_id = props.get("osm_id")
+
+            geojson = None
+            has_polygon = False
+            if osm_type == "R" and osm_id and int(osm_id) in poly_by_rel:
+                geojson = poly_by_rel[int(osm_id)]
+                has_polygon = True
             else:
+                ext = props.get("extent")  # [min_lon, max_lat, max_lon, min_lat]
+                if ext and len(ext) == 4:
+                    geojson = _bbox_to_polygon_geojson([ext[3], ext[1], ext[0], ext[2]])
+                elif len(coords) >= 2:
+                    lon, lat = float(coords[0]), float(coords[1])
+                    d = 0.03
+                    geojson = _bbox_to_polygon_geojson([lat - d, lat + d, lon - d, lon + d])
+
+            if not geojson:
                 continue
             parts = [props.get("name"), props.get("city"), props.get("state"), props.get("country")]
             display_name = ", ".join(p for p in parts if p) or q
@@ -412,7 +456,7 @@ def api_geocode(q: str = Query(..., min_length=2)):
                     "display_name": display_name,
                     "category": props.get("osm_key", ""),
                     "type": props.get("osm_value", ""),
-                    "has_polygon": False,
+                    "has_polygon": has_polygon,
                     "geojson": geojson,
                 }
             )
@@ -422,7 +466,7 @@ def api_geocode(q: str = Query(..., min_length=2)):
         last_err = exc
         logger.warning("Photon geocode failed, trying Open-Meteo fallback: %s", exc)
 
-    # 3. Fallback 2: Open-Meteo Geocoding — high-availability cloud fallback
+    # 3. Fallback 2: Open-Meteo Geocoding — last resort
     try:
         resp = requests.get(
             "https://geocoding-api.open-meteo.com/v1/search",
