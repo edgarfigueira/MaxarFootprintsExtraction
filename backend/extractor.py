@@ -1164,3 +1164,284 @@ def compare_job_with_osm(
         "osm_geojson": {"type": "FeatureCollection", "features": osm_features},
     }
 
+
+def _classify_urban_fabric(io_pct: float, iu_far: float) -> tuple[str, str]:
+    """Classify preliminary urban fabric density from Io (%) and Iu (FAR)."""
+    if io_pct < 5.0 and iu_far < 0.10:
+        return (
+            "Rural / Disperso",
+            "Edificação muito espaçada, típica de solo rústico ou povoamento disperso.",
+        )
+    if io_pct < 15.0 and iu_far < 0.35:
+        return (
+            "Baixa Densidade",
+            "Tecido predominantemente unifamiliar ou periurbano com amplos espaços livres.",
+        )
+    if io_pct < 35.0 and iu_far < 1.00:
+        return (
+            "Média Densidade",
+            "Tecido urbano misto (moradias em banda, pequeno coletivo ou serviços).",
+        )
+    return (
+        "Alta Densidade / Consolidado",
+        "Tecido urbano compacto/consolidado ou centro urbano com elevada edificabilidade.",
+    )
+
+
+def compute_urban_density(
+    output_dir: Path,
+    aoi_geojson: dict[str, Any] | None = None,
+    filters: dict[str, Any] | None = None,
+    utm_crs: str | None = None,
+    floor_height_m: float = 3.0,
+    default_floors: int = 1,
+    cell_size_m: int = 100,
+) -> dict[str, Any]:
+    """
+    Compute preliminary urban density & morphology indicators (Io, Iu/FAR, ABC, volume,
+    buildings/ha, morphological profile, fabric class) and a regular metric UTM spatial grid.
+    """
+    master_path = output_dir / "merged" / "master.parquet"
+    if not master_path.exists():
+        raise FileNotFoundError("Master dataset not found for this job.")
+
+    gdf_wgs84 = gpd.read_parquet(master_path)
+    gdf_wgs84 = apply_attribute_filters(gdf_wgs84, filters)
+    if gdf_wgs84.empty:
+        raise ValueError("Sem edifícios disponíveis para análise urbanística.")
+
+    aoi_geom_wgs84: BaseGeometry | None = None
+    if aoi_geojson is not None:
+        aoi_geom_wgs84 = parse_aoi_geometry(aoi_geojson)
+
+    resolved_utm = utm_crs or _estimate_local_utm_crs(gdf_wgs84, aoi_geom_wgs84)
+    gdf_utm = gdf_wgs84.to_crs(resolved_utm).copy()
+
+    # Metric building areas & height-derived floors / ABC / volume
+    areas = gdf_utm.geometry.area
+    heights = gdf_utm["height"].astype(float)
+    has_height = heights > 0
+    height_known_count = int(has_height.sum())
+    total_buildings = int(len(gdf_utm))
+    height_reliability_pct = round((height_known_count / total_buildings) * 100.0, 1)
+
+    floors = heights.where(has_height, float(default_floors * floor_height_m)) / float(
+        floor_height_m
+    )
+    floors = floors.round().clip(lower=1).astype(int)
+    heights_used = heights.where(has_height, float(default_floors * floor_height_m))
+
+    gdf_utm["area_m2_calc"] = areas
+    gdf_utm["floors_est"] = floors
+    gdf_utm["height_used_m"] = heights_used
+    gdf_utm["abc_m2"] = areas * floors
+    gdf_utm["volume_m3"] = areas * heights_used
+
+    # Reference territory geometry & area (AOI preferred, fallback convex hull)
+    if aoi_geom_wgs84 is not None and not aoi_geom_wgs84.is_empty:
+        ref_geom_utm = gpd.GeoSeries([aoi_geom_wgs84], crs="EPSG:4326").to_crs(resolved_utm).iloc[0]
+        area_source = "aoi"
+    else:
+        ref_geom_utm = gdf_utm.geometry.unary_union.convex_hull
+        area_source = "envelope"
+
+    ref_area_m2 = max(1.0, float(ref_geom_utm.area))
+    ref_area_ha = ref_area_m2 / 10000.0
+
+    total_footprint_m2 = float(areas.sum())
+    total_abc_m2 = float(gdf_utm["abc_m2"].sum())
+    total_volume_m3 = float(gdf_utm["volume_m3"].sum())
+
+    io_ratio = total_footprint_m2 / ref_area_m2
+    io_pct = round(min(100.0, io_ratio * 100.0), 2)
+    iu_far = round(total_abc_m2 / ref_area_m2, 3)
+    buildings_per_ha = round(total_buildings / ref_area_ha, 2)
+    volume_per_ha = round(total_volume_m3 / ref_area_ha, 1)
+    mean_floors = round(float(floors.mean()), 2)
+    mean_height_used = round(float(heights_used.mean()), 2)
+
+    fabric_class, fabric_description = _classify_urban_fabric(io_pct, iu_far)
+
+    # Morphological footprint profile
+    morph_defs = [
+        ("small", "Pequeno porte / Anexos (<50 m²)", 0.0, 50.0),
+        ("single", "Unifamiliar / Pequeno (50–200 m²)", 50.0, 200.0),
+        ("multi", "Coletivo / Serviços (200–600 m²)", 200.0, 600.0),
+        ("large", "Grande porte / Industrial (>600 m²)", 600.0, None),
+    ]
+    morphology = []
+    for key, label, lo, hi in morph_defs:
+        if hi is None:
+            cnt = int((areas >= lo).sum())
+        else:
+            cnt = int(((areas >= lo) & (areas < hi)).sum())
+        morphology.append(
+            {
+                "key": key,
+                "label": label,
+                "count": cnt,
+                "pct": round((cnt / total_buildings) * 100.0, 1) if total_buildings else 0.0,
+            }
+        )
+
+    # Regular UTM grid with safety cap (auto-upscale cell size if area is huge)
+    minx, miny, maxx, maxy = ref_geom_utm.bounds
+    step = int(max(50, cell_size_m))
+    for candidate in (step, 250, 500, 1000, 2500, 5000):
+        if candidate < step:
+            continue
+        nx = max(1, math.ceil((maxx - minx) / candidate))
+        ny = max(1, math.ceil((maxy - miny) / candidate))
+        if nx * ny <= 3500:
+            step = candidate
+            break
+    else:
+        step = 5000
+
+    # Snap origin to grid step for clean alignment
+    origin_x = math.floor(minx / step) * step
+    origin_y = math.floor(miny / step) * step
+    nx = max(1, math.ceil((maxx - origin_x) / step))
+    ny = max(1, math.ceil((maxy - origin_y) / step))
+
+    # Fast O(N) centroid binning of buildings into grid cells
+    centroids = gdf_utm.geometry.centroid
+    gdf_utm["gx"] = ((centroids.x - origin_x) // step).astype(int)
+    gdf_utm["gy"] = ((centroids.y - origin_y) // step).astype(int)
+
+    grouped = (
+        gdf_utm.groupby(["gx", "gy"], as_index=False)
+        .agg(
+            buildings_count=("area_m2_calc", "size"),
+            footprint_m2=("area_m2_calc", "sum"),
+            abc_m2=("abc_m2", "sum"),
+            volume_m3=("volume_m3", "sum"),
+            mean_height_m=("height_used_m", "mean"),
+            mean_floors=("floors_est", "mean"),
+        )
+    )
+    stats_by_cell = {
+        (int(r.gx), int(r.gy)): r for r in grouped.itertuples(index=False)
+    }
+
+    prepared_ref = prep(ref_geom_utm)
+    grid_rows: list[dict[str, Any]] = []
+    cell_full_area = float(step * step)
+
+    for ix in range(nx):
+        x0 = origin_x + ix * step
+        x1 = x0 + step
+        for iy in range(ny):
+            y0 = origin_y + iy * step
+            y1 = y0 + step
+            cell_poly = box(x0, y0, x1, y1)
+
+            agg = stats_by_cell.get((ix, iy))
+            if area_source == "aoi":
+                if not prepared_ref.intersects(cell_poly):
+                    continue
+                clipped = cell_poly if prepared_ref.contains(cell_poly) else cell_poly.intersection(ref_geom_utm)
+                clipped = _extract_polygon_only(clipped)
+                if clipped is None or clipped.area < (cell_full_area * 0.02):
+                    continue
+                geom_for_cell = clipped
+                cell_area_m2 = float(clipped.area)
+            else:
+                if agg is None:
+                    continue
+                geom_for_cell = cell_poly
+                cell_area_m2 = cell_full_area
+
+            cell_area_ha = cell_area_m2 / 10000.0
+            b_cnt = int(agg.buildings_count) if agg else 0
+            fp_m2 = round(float(agg.footprint_m2), 2) if agg else 0.0
+            abc_m2 = round(float(agg.abc_m2), 2) if agg else 0.0
+            vol_m3 = round(float(agg.volume_m3), 1) if agg else 0.0
+            m_h = round(float(agg.mean_height_m), 2) if agg else 0.0
+            m_fl = round(float(agg.mean_floors), 2) if agg else 0.0
+
+            c_io_pct = round(min(100.0, (fp_m2 / cell_area_m2) * 100.0), 2)
+            c_iu_far = round(abc_m2 / cell_area_m2, 3)
+            c_b_ha = round(b_cnt / cell_area_ha, 2)
+            c_vol_ha = round(vol_m3 / cell_area_ha, 1)
+            c_class, _ = _classify_urban_fabric(c_io_pct, c_iu_far)
+
+            grid_rows.append(
+                {
+                    "cell_id": f"C_{ix}_{iy}",
+                    "cell_area_m2": round(cell_area_m2, 1),
+                    "cell_area_ha": round(cell_area_ha, 3),
+                    "buildings_count": b_cnt,
+                    "buildings_per_ha": c_b_ha,
+                    "footprint_m2": fp_m2,
+                    "io_pct": c_io_pct,
+                    "abc_m2": abc_m2,
+                    "iu_far": c_iu_far,
+                    "volume_m3": vol_m3,
+                    "volume_per_ha": c_vol_ha,
+                    "mean_height_m": m_h,
+                    "mean_floors": m_fl,
+                    "fabric_class": c_class,
+                    "geometry": geom_for_cell,
+                }
+            )
+
+    grid_utm = gpd.GeoDataFrame(grid_rows, geometry="geometry", crs=resolved_utm)
+    grid_wgs84 = grid_utm.to_crs("EPSG:4326")
+
+    # Export GPKG (UTM), GeoJSON (WGS84), and Summary CSV
+    export_dir = output_dir / "exports"
+    export_dir.mkdir(parents=True, exist_ok=True)
+    grid_gpkg_path = export_dir / "urban_density_grid.gpkg"
+    grid_geojson_path = export_dir / "urban_density_grid.geojson"
+    summary_csv_path = export_dir / "urban_density_summary.csv"
+
+    grid_utm.to_file(grid_gpkg_path, driver="GPKG")
+    grid_wgs84.to_file(grid_geojson_path, driver="GeoJSON")
+
+    summary = {
+        "utm_crs": resolved_utm,
+        "area_source": area_source,
+        "reference_area_m2": round(ref_area_m2, 2),
+        "reference_area_ha": round(ref_area_ha, 3),
+        "buildings_count": total_buildings,
+        "buildings_per_ha": buildings_per_ha,
+        "total_footprint_m2": round(total_footprint_m2, 2),
+        "io_ratio": round(io_ratio, 4),
+        "io_pct": io_pct,
+        "total_abc_m2": round(total_abc_m2, 2),
+        "iu_far": iu_far,
+        "total_volume_m3": round(total_volume_m3, 1),
+        "volume_per_ha": volume_per_ha,
+        "mean_floors": mean_floors,
+        "mean_height_used_m": mean_height_used,
+        "floor_height_m": float(floor_height_m),
+        "default_floors": int(default_floors),
+        "height_known_count": height_known_count,
+        "height_reliability_pct": height_reliability_pct,
+        "fabric_class": fabric_class,
+        "fabric_description": fabric_description,
+        "requested_cell_size_m": int(cell_size_m),
+        "resolved_cell_size_m": int(step),
+        "grid_cells_count": int(len(grid_wgs84)),
+    }
+
+    summary_rows = [{"indicador": k, "valor": v} for k, v in summary.items()]
+    for m in morphology:
+        summary_rows.append(
+            {"indicador": f"morfologia_{m['key']}", "valor": f"{m['count']} ({m['pct']}%)"}
+        )
+    pd.DataFrame(summary_rows).to_csv(summary_csv_path, index=False, encoding="utf-8")
+
+    return {
+        "summary": summary,
+        "morphology": morphology,
+        "grid_geojson": json.loads(grid_wgs84.to_json()),
+        "files": {
+            "gpkg": str(grid_gpkg_path),
+            "geojson": str(grid_geojson_path),
+            "csv": str(summary_csv_path),
+        },
+    }
+
+

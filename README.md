@@ -1,8 +1,8 @@
 # MaxarFootprintsExtraction
 
-Web application and 3D WebGL GIS studio for extracting, clipping, filtering, analyzing, comparing with OpenStreetMap, and exporting building footprints from Microsoft's [GlobalMLBuildingFootprints](https://github.com/microsoft/GlobalMLBuildingFootprints) dataset (derived from Maxar, Vexcel, Airbus, and IGN imagery).
+Web application and 3D WebGL GIS & Urban Analysis studio for extracting, clipping, filtering, analyzing urban density, comparing with OpenStreetMap, and exporting building footprints from Microsoft's [GlobalMLBuildingFootprints](https://github.com/microsoft/GlobalMLBuildingFootprints) dataset.
 
-## Features (v3.0 — Complete Phases 1, 2 & 3)
+## Features (v3.1)
 
 ### Phase 1 — Spatial Selection & Fast Pipeline
 - **Area of Interest (AOI)**: Draw rectangles or polygons natively on the MapLibre WebGL map, search administrative boundaries via Nominatim/OSM, or upload `.geojson`, `.gpkg`, `.kml`, or `.shp.zip`.
@@ -20,10 +20,17 @@ Web application and 3D WebGL GIS studio for extracting, clipping, filtering, ana
 
 ### Phase 3 — 3D WebGL Visualization & OSM Gap Analysis
 - **MapLibre GL JS (WebGL) — Zero API Keys**: Fast GPU rendering (up to 50,000 footprints in preview) with API-key-free **Satellite (Esri World Imagery)** and **OpenStreetMap** basemaps.
-- **3D Building Extrusion**: Toggle `3D` to extrude footprints using the dataset's `height` attribute with smooth pitch/bearing navigation.
+- **3D Building Extrusion**: Toggle `3D` to extrude footprints using the dataset's `height` attribute.
 - **Swipe / Split-Screen Curtain (`Cortina`)**: Drag a vertical divider to compare pure satellite imagery on the left against 2D/3D building footprints on the right.
-- **Geodesic Measurement Tools**: Measure real distances (`m`/`km`) and areas (`m²`/`ha`/`km²`) directly over satellite imagery.
-- **OpenStreetMap Gap Analysis (Overpass API)**: Compare extracted footprints against existing OSM buildings, highlight unmapped buildings in red, overlay OSM outlines, and download `missing_in_osm.geojson`.
+- **Geodesic Measurement Tools**: Measure real distances (`m`/`km`) and areas (`m²`/`ha`/`km²`) directly on the map.
+- **OpenStreetMap Gap Analysis (Overpass API)**: Highlight unmapped buildings in red, overlay OSM outlines, and download `missing_in_osm.geojson`.
+
+### Urban Density Analysis, Interactive Tutorial & Option Docs (v3.1)
+- **Preliminary Urban Density & Morphology Analysis (PDM / UTM)**:
+  - Calculates **Índice de Ocupação ($I_o$)**, **Índice de Utilização ($I_u$ / FAR)**, **Área Bruta de Construção (ABC)**, **edifícios/ha**, **volume ($m^3/\text{ha}$)**, morphological profile by footprint size, preliminary urban fabric class, and height reliability %.
+  - Generates a **metric spatial grid** (`100×100m = 1 ha`, `250m`, or `500m`) rendered on the map and exportable as `.gpkg` (UTM), `.geojson`, and summary `.csv`.
+- **Interactive Startup Tutorial**: Launches automatically each time the app starts with a 6-step spotlight walkthrough across all workflows (and replayable via `? Tutorial`).
+- **Built-in Option Documentation**: Contextual **`?`** tooltips on every technical control plus a full **📖 Guia** reference modal detailing formulas, formats, and coordinate systems.
 
 ## Quick Start
 

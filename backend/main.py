@@ -23,6 +23,7 @@ from backend.extractor import (
     ExtractionCancelledError,
     clear_tile_cache,
     compare_job_with_osm,
+    compute_urban_density,
     get_cache_stats,
     get_quadkeys_geojson,
     list_available_countries,
@@ -45,7 +46,7 @@ FRONTEND_DIR = BASE_DIR / "frontend"
 OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
 init_db()
 
-app = FastAPI(title="Maxar Footprints Extraction", version="3.0.0")
+app = FastAPI(title="Maxar Footprints Extraction", version="3.1.0")
 executor = ThreadPoolExecutor(max_workers=2)
 
 # Active in-memory jobs & cancellation events (persisted to SQLite on state transitions)
@@ -482,6 +483,58 @@ def api_job_osm_missing_download(job_id: str):
         media_type="application/geo+json",
         filename=f"{job_id}_missing_in_osm.geojson",
     )
+
+
+class UrbanDensityRequest(BaseModel):
+    floor_height_m: float = Field(default=3.0, ge=2.0, le=6.0)
+    default_floors: int = Field(default=1, ge=1, le=20)
+    cell_size_m: int = Field(default=100, ge=50, le=5000)
+
+
+@app.post("/api/jobs/{job_id}/urban-density")
+def api_job_urban_density(job_id: str, req: UrbanDensityRequest):
+    """Run preliminary urban density & morphology analysis and generate a UTM metric grid."""
+    job = _resolve_job(job_id)
+    if not job or job.get("status") != "completed" or not job.get("result"):
+        raise HTTPException(
+            status_code=400, detail="Only completed jobs can run urban density analysis."
+        )
+    try:
+        return compute_urban_density(
+            output_dir=OUTPUTS_DIR / job_id,
+            aoi_geojson=job.get("aoi_geojson"),
+            filters=job.get("filters"),
+            utm_crs=job["result"].get("utm_crs"),
+            floor_height_m=req.floor_height_m,
+            default_floors=req.default_floors,
+            cell_size_m=req.cell_size_m,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Urban density error: {exc}")
+
+
+@app.get("/api/jobs/{job_id}/urban-density-download")
+def api_job_urban_density_download(
+    job_id: str,
+    fmt: Literal["gpkg", "geojson", "csv"] = Query(default="gpkg"),
+):
+    """Download the urban density spatial grid (.gpkg/.geojson) or summary report (.csv)."""
+    file_map = {
+        "gpkg": ("urban_density_grid.gpkg", f"{job_id}_densidade_urbana.gpkg"),
+        "geojson": ("urban_density_grid.geojson", f"{job_id}_densidade_urbana.geojson"),
+        "csv": ("urban_density_summary.csv", f"{job_id}_resumo_urbanistico.csv"),
+    }
+    src_name, dl_name = file_map[fmt]
+    path = OUTPUTS_DIR / job_id / "exports" / src_name
+    if not path.exists():
+        raise HTTPException(
+            status_code=404, detail="Executa primeiro a Análise de Densidade Urbanística."
+        )
+    return FileResponse(path, filename=dl_name)
 
 
 app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="frontend")

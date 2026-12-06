@@ -125,6 +125,50 @@ const modeBannerText = document.getElementById("mode-banner-text");
 const modeBannerFinish = document.getElementById("mode-banner-finish");
 const modeBannerCancel = document.getElementById("mode-banner-cancel");
 
+// Urban Density elements
+const urbFloorH = document.getElementById("urb-floor-h");
+const urbDefFloors = document.getElementById("urb-def-floors");
+const urbCellSize = document.getElementById("urb-cell-size");
+const urbanRunBtn = document.getElementById("urban-run-btn");
+const urbanStatusMsg = document.getElementById("urban-status-msg");
+const urbanResultsBox = document.getElementById("urban-results-box");
+const urbanFabricClass = document.getElementById("urban-fabric-class");
+const urbanAreaBadge = document.getElementById("urban-area-badge");
+const urbanFabricDesc = document.getElementById("urban-fabric-desc");
+const urbanReliability = document.getElementById("urban-reliability");
+const urbIo = document.getElementById("urb-io");
+const urbIoDec = document.getElementById("urb-io-dec");
+const urbIu = document.getElementById("urb-iu");
+const urbFloors = document.getElementById("urb-floors");
+const urbAbc = document.getElementById("urb-abc");
+const urbFpSub = document.getElementById("urb-fp-sub");
+const urbBHa = document.getElementById("urb-b-ha");
+const urbVolHa = document.getElementById("urb-vol-ha");
+const urbanMorphBar = document.getElementById("urban-morph-bar");
+const urbanMorphLegend = document.getElementById("urban-morph-legend");
+const toggleUrbanGrid = document.getElementById("toggle-urban-grid");
+const urbanGridMetric = document.getElementById("urban-grid-metric");
+const urbDlGpkg = document.getElementById("urb-dl-gpkg");
+const urbDlGeojson = document.getElementById("urb-dl-geojson");
+const urbDlCsv = document.getElementById("urb-dl-csv");
+
+// Tutorial, Guide & Tooltip elements
+const openTutorialBtn = document.getElementById("open-tutorial-btn");
+const openGuideBtn = document.getElementById("open-guide-btn");
+const guideModal = document.getElementById("guide-modal");
+const closeGuideBtn = document.getElementById("close-guide-btn");
+const floatingTooltip = document.getElementById("floating-tooltip");
+const tutorialBackdrop = document.getElementById("tutorial-backdrop");
+const tutorialSpotlight = document.getElementById("tutorial-spotlight");
+const tutorialCard = document.getElementById("tutorial-card");
+const tutorialStepBadge = document.getElementById("tutorial-step-badge");
+const tutorialTitle = document.getElementById("tutorial-title");
+const tutorialBody = document.getElementById("tutorial-body");
+const tutorialDots = document.getElementById("tutorial-dots");
+const tutorialPrevBtn = document.getElementById("tutorial-prev-btn");
+const tutorialNextBtn = document.getElementById("tutorial-next-btn");
+const tutorialSkipBtn = document.getElementById("tutorial-skip-btn");
+
 // ================= CONSTANTS & STATE =================
 const EMPTY_FC = { type: "FeatureCollection", features: [] };
 
@@ -150,6 +194,7 @@ let hoverCoord = null;
 // Cached GeoJSON data to apply once map loads
 const sourceCache = {
   quadkeys: EMPTY_FC,
+  "urban-grid": EMPTY_FC,
   aoi: EMPTY_FC,
   "osm-buildings": EMPTY_FC,
   footprints: EMPTY_FC,
@@ -329,6 +374,28 @@ map.on("load", () => {
       "line-color": ["case", ["boolean", ["get", "cached"], false], "#22c55e", "#38bdf8"],
       "line-width": 1.6,
       "line-dasharray": [3, 3],
+    },
+  });
+
+  // 1b. Urban Density Spatial Grid (1ha / 250m / 500m cells)
+  map.addLayer({
+    id: "urban-grid-fill",
+    type: "fill",
+    source: "urban-grid",
+    layout: { visibility: "visible" },
+    paint: {
+      "fill-color": buildUrbanColorExpression(urbanGridMetric.value),
+      "fill-opacity": 0.52,
+    },
+  });
+  map.addLayer({
+    id: "urban-grid-line",
+    type: "line",
+    source: "urban-grid",
+    layout: { visibility: "visible" },
+    paint: {
+      "line-color": "rgba(255, 255, 255, 0.35)",
+      "line-width": 0.9,
     },
   });
 
@@ -523,6 +590,29 @@ map.on("load", () => {
       if (interactionMode === "none") map.getCanvas().style.cursor = "";
     });
   }
+
+  // Click popup on Urban Density Grid cells (when not clicking directly on a building)
+  map.on("click", "urban-grid-fill", (e) => {
+    if (interactionMode !== "none" || !e.features?.length) return;
+    const bldgHits = map.queryRenderedFeatures(e.point, {
+      layers: is3D ? ["footprints-3d"] : ["footprints-fill"],
+    });
+    if (bldgHits.length > 0) return;
+
+    const p = e.features[0].properties || {};
+    buildingPopup
+      .setLngLat(e.lngLat)
+      .setHTML(
+        `<b>Célula ${p.cell_id || ""}</b> (${p.cell_area_ha} ha)<br>` +
+          `<b>Tecido:</b> ${p.fabric_class || "N/D"}<br>` +
+          `<b>I<sub>o</sub> (Ocupação):</b> ${p.io_pct}%<br>` +
+          `<b>I<sub>u</sub> (FAR):</b> ${p.iu_far}<br>` +
+          `<b>Edifícios:</b> ${p.buildings_count} (${p.buildings_per_ha}/ha)<br>` +
+          `<b>ABC est.:</b> ${Math.round(p.abc_m2 || 0).toLocaleString()} m²<br>` +
+          `<b>Altura média:</b> ${p.mean_height_m} m (${p.mean_floors} pisos)`
+      )
+      .addTo(map);
+  });
 
   // Mark map ready ONLY after every source and layer is registered
   mapReady = true;
@@ -1400,12 +1490,19 @@ function resetOsmUi() {
   setSourceData("osm-buildings", EMPTY_FC);
 }
 
+function resetUrbanUi() {
+  urbanStatusMsg.textContent = "";
+  urbanResultsBox.classList.add("hidden");
+  setSourceData("urban-grid", EMPTY_FC);
+}
+
 function populateAnalysisPanel(job) {
   loadedJob = job;
   const r = job.result;
   const s = r?.stats;
 
   resetOsmUi();
+  resetUrbanUi();
 
   if (!s) {
     analysisEmpty.classList.remove("hidden");
@@ -1634,6 +1731,7 @@ async function loadHistory() {
           loadedJob = null;
           setSourceData("footprints", EMPTY_FC);
           setSourceData("osm-buildings", EMPTY_FC);
+          setSourceData("urban-grid", EMPTY_FC);
           analysisEmpty.classList.remove("hidden");
           analysisContent.classList.add("hidden");
         }
@@ -1661,6 +1759,213 @@ async function openJobInWorkspace(job, switchToAnalysis = true) {
   await loadPreviewOnMap(job.job_id, true);
   if (switchToAnalysis) switchMainTab("analysis");
 }
+
+// ================= PRELIMINARY URBAN DENSITY & MORPHOLOGY =================
+function buildUrbanColorExpression(metric) {
+  if (metric === "io_pct") {
+    return [
+      "step",
+      ["coalesce", ["get", "io_pct"], 0],
+      "rgba(15, 23, 42, 0.25)",
+      0.1,
+      "#38bdf8",
+      5,
+      "#22c55e",
+      15,
+      "#f59e0b",
+      35,
+      "#ef4444",
+    ];
+  }
+  if (metric === "buildings_per_ha") {
+    return [
+      "step",
+      ["coalesce", ["get", "buildings_per_ha"], 0],
+      "rgba(15, 23, 42, 0.25)",
+      0.1,
+      "#38bdf8",
+      5,
+      "#22c55e",
+      15,
+      "#f59e0b",
+      30,
+      "#ef4444",
+    ];
+  }
+  if (metric === "volume_per_ha") {
+    return [
+      "step",
+      ["coalesce", ["get", "volume_per_ha"], 0],
+      "rgba(15, 23, 42, 0.25)",
+      1,
+      "#38bdf8",
+      2500,
+      "#22c55e",
+      8000,
+      "#f59e0b",
+      20000,
+      "#ef4444",
+    ];
+  }
+  // Default: iu_far
+  return [
+    "step",
+    ["coalesce", ["get", "iu_far"], 0],
+    "rgba(15, 23, 42, 0.25)",
+    0.01,
+    "#38bdf8",
+    0.1,
+    "#22c55e",
+    0.35,
+    "#f59e0b",
+    1.0,
+    "#ef4444",
+  ];
+}
+
+function updateUrbanLegend(metric) {
+  if (metric === "io_pct") {
+    mapLegend.innerHTML = `
+      <div class="legend-item"><b>Grelha I<sub>o</sub>:</b></div>
+      <div class="legend-item"><span class="swatch" style="background:#38bdf8"></span> &lt;5%</div>
+      <div class="legend-item"><span class="swatch" style="background:#22c55e"></span> 5–15%</div>
+      <div class="legend-item"><span class="swatch" style="background:#f59e0b"></span> 15–35%</div>
+      <div class="legend-item"><span class="swatch" style="background:#ef4444"></span> &gt;35%</div>
+    `;
+  } else if (metric === "buildings_per_ha") {
+    mapLegend.innerHTML = `
+      <div class="legend-item"><b>Edif./ha:</b></div>
+      <div class="legend-item"><span class="swatch" style="background:#38bdf8"></span> &lt;5</div>
+      <div class="legend-item"><span class="swatch" style="background:#22c55e"></span> 5–15</div>
+      <div class="legend-item"><span class="swatch" style="background:#f59e0b"></span> 15–30</div>
+      <div class="legend-item"><span class="swatch" style="background:#ef4444"></span> &gt;30</div>
+    `;
+  } else if (metric === "volume_per_ha") {
+    mapLegend.innerHTML = `
+      <div class="legend-item"><b>Vol. m³/ha:</b></div>
+      <div class="legend-item"><span class="swatch" style="background:#38bdf8"></span> &lt;2.5k</div>
+      <div class="legend-item"><span class="swatch" style="background:#22c55e"></span> 2.5–8k</div>
+      <div class="legend-item"><span class="swatch" style="background:#f59e0b"></span> 8–20k</div>
+      <div class="legend-item"><span class="swatch" style="background:#ef4444"></span> &gt;20k</div>
+    `;
+  } else {
+    mapLegend.innerHTML = `
+      <div class="legend-item"><b>Grelha I<sub>u</sub> (FAR):</b></div>
+      <div class="legend-item"><span class="swatch" style="background:#38bdf8"></span> &lt;0.10</div>
+      <div class="legend-item"><span class="swatch" style="background:#22c55e"></span> 0.10–0.35</div>
+      <div class="legend-item"><span class="swatch" style="background:#f59e0b"></span> 0.35–1.0</div>
+      <div class="legend-item"><span class="swatch" style="background:#ef4444"></span> &gt;1.0</div>
+    `;
+  }
+}
+
+function applyUrbanGridVisibilityAndStyle() {
+  const vis = toggleUrbanGrid.checked ? "visible" : "none";
+  safeSetLayout("urban-grid-fill", "visibility", vis);
+  safeSetLayout("urban-grid-line", "visibility", vis);
+  safeSetPaint("urban-grid-fill", "fill-color", buildUrbanColorExpression(urbanGridMetric.value));
+  if (toggleUrbanGrid.checked && sourceCache["urban-grid"].features?.length > 0) {
+    updateUrbanLegend(urbanGridMetric.value);
+  } else {
+    updateLegend(colorBySelect.value);
+  }
+}
+
+const MORPH_COLORS = {
+  small: "#38bdf8",
+  single: "#22c55e",
+  multi: "#f59e0b",
+  large: "#a855f7",
+};
+
+urbanRunBtn.addEventListener("click", async () => {
+  if (!loadedJob) return;
+  urbanRunBtn.disabled = true;
+  urbanRunBtn.textContent = "A calcular densidade...";
+  urbanStatusMsg.textContent = "A gerar indicadores PDM e grelha métrica UTM...";
+
+  const payload = {
+    floor_height_m: parseFloat(urbFloorH.value) || 3.0,
+    default_floors: parseInt(urbDefFloors.value, 10) || 1,
+    cell_size_m: parseInt(urbCellSize.value, 10) || 100,
+  };
+
+  try {
+    const res = await fetch(`/api/jobs/${loadedJob.job_id}/urban-density`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Falha no cálculo urbanístico.");
+
+    const s = data.summary;
+    urbanFabricClass.textContent = s.fabric_class;
+    urbanAreaBadge.textContent = `${s.reference_area_ha.toFixed(2)} ha`;
+    urbanFabricDesc.textContent = s.fabric_description;
+
+    const srcNote =
+      s.area_source === "aoi"
+        ? `Área de referência: polígono AOI (${s.utm_crs}).`
+        : `Sem AOI definida — usada envolvente convexa dos edifícios (${s.utm_crs}).`;
+    const gridNote =
+      s.resolved_cell_size_m !== s.requested_cell_size_m
+        ? ` Grelha ajustada para ${s.resolved_cell_size_m}×${s.resolved_cell_size_m} m.`
+        : ` Grelha ${s.resolved_cell_size_m}×${s.resolved_cell_size_m} m (${s.grid_cells_count} células).`;
+    urbanReliability.textContent =
+      `Análise preliminar: ${s.height_reliability_pct}% dos edifícios com altura real por satélite ` +
+      `(restantes com ${s.default_floors} piso(s) × ${s.floor_height_m}m). ${srcNote}${gridNote}`;
+
+    urbIo.textContent = `${s.io_pct.toFixed(2)}%`;
+    urbIoDec.textContent = `Índice: ${s.io_ratio.toFixed(3)}`;
+    urbIu.textContent = `${s.iu_far.toFixed(3)}`;
+    urbFloors.textContent = `Média: ${s.mean_floors.toFixed(1)} pisos (${s.mean_height_used_m.toFixed(1)}m)`;
+    urbAbc.textContent = `${Math.round(s.total_abc_m2).toLocaleString()} m²`;
+    urbFpSub.textContent = `Implantação: ${Math.round(s.total_footprint_m2).toLocaleString()} m²`;
+    urbBHa.textContent = `${s.buildings_per_ha.toFixed(1)} edif./ha`;
+    urbVolHa.textContent = `Vol: ${Math.round(s.volume_per_ha).toLocaleString()} m³/ha`;
+
+    // Render morphological bar & legend
+    urbanMorphBar.innerHTML = "";
+    urbanMorphLegend.innerHTML = "";
+    for (const m of data.morphology || []) {
+      const col = MORPH_COLORS[m.key] || "#38bdf8";
+      if (m.pct > 0) {
+        const seg = document.createElement("div");
+        seg.className = "morph-seg";
+        seg.style.width = `${m.pct}%`;
+        seg.style.background = col;
+        seg.title = `${m.label}: ${m.count} (${m.pct}%)`;
+        urbanMorphBar.appendChild(seg);
+      }
+      const row = document.createElement("div");
+      row.className = "morph-row";
+      row.innerHTML =
+        `<span class="morph-left"><span class="swatch" style="background:${col}"></span>${m.label}</span>` +
+        `<strong>${m.count.toLocaleString()} (${m.pct}%)</strong>`;
+      urbanMorphLegend.appendChild(row);
+    }
+
+    urbDlGpkg.href = `/api/jobs/${loadedJob.job_id}/urban-density-download?fmt=gpkg`;
+    urbDlGeojson.href = `/api/jobs/${loadedJob.job_id}/urban-density-download?fmt=geojson`;
+    urbDlCsv.href = `/api/jobs/${loadedJob.job_id}/urban-density-download?fmt=csv`;
+
+    urbanResultsBox.classList.remove("hidden");
+    urbanStatusMsg.textContent = `✓ Concluído (${s.grid_cells_count} células geradas — clica numa célula no mapa para detalhes).`;
+
+    setSourceData("urban-grid", data.grid_geojson);
+    toggleUrbanGrid.checked = true;
+    applyUrbanGridVisibilityAndStyle();
+  } catch (err) {
+    urbanStatusMsg.textContent = `Erro: ${err.message}`;
+  } finally {
+    urbanRunBtn.disabled = false;
+    urbanRunBtn.textContent = "Calcular Densidade Urbanística";
+  }
+});
+
+toggleUrbanGrid.addEventListener("change", applyUrbanGridVisibilityAndStyle);
+urbanGridMetric.addEventListener("change", applyUrbanGridVisibilityAndStyle);
 
 // ================= DYNAMIC COLOR STYLING & LEGEND =================
 function applyColorStyling(mode) {
@@ -1725,8 +2030,271 @@ async function loadPreviewOnMap(jobId, fitBounds = true) {
   }
 }
 
+// ================= FLOATING TOOLTIPS ([data-tip]) =================
+function showTooltipFor(el) {
+  const text = el.getAttribute("data-tip");
+  if (!text) return;
+  floatingTooltip.textContent = text;
+  floatingTooltip.classList.remove("hidden");
+
+  const rect = el.getBoundingClientRect();
+  const ttRect = floatingTooltip.getBoundingClientRect();
+  let left = rect.right + 10;
+  let top = rect.top - 4;
+
+  if (left + ttRect.width > window.innerWidth - 12) {
+    left = rect.left - ttRect.width - 10;
+  }
+  if (left < 12) left = 12;
+  if (top + ttRect.height > window.innerHeight - 12) {
+    top = window.innerHeight - ttRect.height - 12;
+  }
+  if (top < 12) top = 12;
+
+  floatingTooltip.style.left = `${left}px`;
+  floatingTooltip.style.top = `${top}px`;
+}
+
+function hideTooltip() {
+  floatingTooltip.classList.add("hidden");
+}
+
+document.addEventListener("mouseover", (e) => {
+  const target = e.target.closest("[data-tip]");
+  if (target) showTooltipFor(target);
+});
+document.addEventListener("mouseout", (e) => {
+  if (e.target.closest("[data-tip]")) hideTooltip();
+});
+document.addEventListener("click", (e) => {
+  const tipBtn = e.target.closest(".help-tip");
+  if (tipBtn) {
+    e.preventDefault();
+    e.stopPropagation();
+    showTooltipFor(tipBtn);
+  } else {
+    hideTooltip();
+  }
+});
+
+// ================= REFERENCE GUIDE MODAL =================
+function openGuideModal() {
+  guideModal.classList.remove("hidden");
+}
+function closeGuideModal() {
+  guideModal.classList.add("hidden");
+}
+
+openGuideBtn.addEventListener("click", openGuideModal);
+closeGuideBtn.addEventListener("click", closeGuideModal);
+guideModal.addEventListener("click", (e) => {
+  if (e.target === guideModal) closeGuideModal();
+});
+
+// ================= INTERACTIVE STARTUP TUTORIAL (AUTO-STARTS EVERY RUN) =================
+const TUTORIAL_STEPS = [
+  {
+    title: "Bem-vindo ao Maxar Footprints Studio",
+    target: null,
+    tab: "extract",
+    body: `
+      <p>Esta aplicação permite extrair, recortar, analisar e visualizar em <b>3D</b> edifícios do dataset global da Microsoft/Maxar — tudo sem precisar de API keys.</p>
+      <ul>
+        <li><b>1. Selecionar:</b> define uma área (AOI) por pesquisa, desenho no mapa ou ficheiro GIS.</li>
+        <li><b>2. Extrair:</b> escolhe filtros, formato (<code>.gpkg</code>, <code>.parquet</code>, <code>.shp.zip</code>...) e CRS (<code>EPSG:3763</code>, <code>UTM</code>).</li>
+        <li><b>3. Analisar:</b> explora 3D, Cortina comparativa, <b>Densidade Urbanística (I<sub>o</sub>/I<sub>u</sub>)</b> e <b>OSM Gap</b>.</li>
+      </ul>
+      <p class="hint">Usa as setas <b>← / →</b> do teclado ou os botões abaixo para percorrer o tutorial.</p>
+    `,
+  },
+  {
+    title: "Passo 1 — Selecionar Área de Interesse (AOI)",
+    target: "#panel-aoi",
+    tab: "extract",
+    body: `
+      <p>Evita descarregar países inteiros escolhendo exatamente a tua zona de estudo:</p>
+      <ul>
+        <li><b>Pesquisar Local (Nominatim):</b> escreve um concelho ou freguesia (ex: <i>Coimbra</i>) para carregar logo o polígono administrativo.</li>
+        <li><b>Desenhar no Mapa:</b> clica em <i>▭ Retângulo</i> ou <i>⬠ Polígono</i> diretamente sobre a imagem de satélite.</li>
+        <li><b>Upload:</b> carrega um <code>.geojson</code>, <code>.gpkg</code>, <code>.kml</code> ou Shapefile <code>.zip</code> e escolhe o modo de recorte (<b>Clip</b> recomendado).</li>
+      </ul>
+    `,
+  },
+  {
+    title: "Passo 2 — Filtros, Formatos GIS, CRS e Cache",
+    target: "#panel-export",
+    tab: "extract",
+    body: `
+      <p>Antes de clicar em <b>Iniciar Extração</b>, a grelha <b>QuadKey</b> mostra quantos tiles serão usados e o tempo estimado.</p>
+      <ul>
+        <li><b>Filtros de Atributos:</b> remove ruído (ex: área &lt; 15 m²) ou filtra por confiança e altura.</li>
+        <li><b>CRS &amp; Formatos:</b> exporta em <code>EPSG:3763</code> (PT-TM06), <code>UTM Automático</code> ou <code>WGS84</code> para 6 formatos GIS modernos.</li>
+        <li><b>Cache &amp; Cancelar:</b> os tiles ficam em cache local para reutilização instantânea e podes cancelar a qualquer momento.</li>
+      </ul>
+    `,
+  },
+  {
+    title: "Passo 3 — Mapa WebGL 3D, Cortina e Medição",
+    target: "#map-toolbar",
+    tab: "extract",
+    body: `
+      <p>A barra no topo direito do mapa dá-te controlo total sobre a visualização WebGL:</p>
+      <ul>
+        <li><b>3D:</b> extrude os edifícios pela altura real estimada (botão direito ou Ctrl+arrastar para rodar a câmara).</li>
+        <li><b>Cortina:</b> arrasta a barra vertical para comparar <b>Satélite Puro</b> vs <b>Footprints</b>.</li>
+        <li><b>📏 Dist. / 📐 Área:</b> mede distâncias e áreas geodésicas reais no terreno.</li>
+        <li><b>Cor &amp; Mapa Base:</b> colore por Altura, Área, Confiança ou OSM Gap e alterna entre <b>Satélite</b> e <b>OSM</b>.</li>
+      </ul>
+    `,
+  },
+  {
+    title: "Passo 4 — Análise Métrica, Densidade Urbanística & OSM Gap",
+    target: "#view-analysis",
+    tab: "analysis",
+    body: `
+      <p>Após cada extração (ou ao abrir um registo do Histórico), o separador <b>Análise</b> desbloqueia:</p>
+      <ul>
+        <li><b>Densidade Urbanística Preliminar:</b> calcula <b>I<sub>o</sub></b> (Ocupação), <b>I<sub>u</sub>/FAR</b> (Utilização), <b>ABC</b>, perfil morfológico e uma <b>grelha métrica de 1 ha</b> no mapa (exportável em <code>.gpkg</code>/<code>.geojson</code>/<code>.csv</code>).</li>
+        <li><b>OSM Gap Analysis:</b> identifica a vermelho os edifícios ainda ausentes no OpenStreetMap.</li>
+        <li><b>Re-exportação Instantânea:</b> ajusta filtros, formato ou CRS sem voltar a descarregar tiles.</li>
+      </ul>
+    `,
+  },
+  {
+    title: "Passo 5 — Histórico Persistente & Documentação (?)",
+    target: "#open-guide-btn",
+    tab: "history",
+    body: `
+      <p>Todas as tuas extrações ficam guardadas em <b>SQLite</b> no separador <b>Histórico</b> — mesmo depois de reiniciares o servidor.</p>
+      <ul>
+        <li>Passa o rato ou clica em qualquer ícone <b>?</b> azul ao lado das opções para ler a sua explicação técnica.</li>
+        <li>Clica em <b>📖 Guia</b> no topo para consultar todas as fórmulas (I<sub>o</sub>, I<sub>u</sub>, ABC, CRS) ou em <b>? Tutorial</b> para rever este guia.</li>
+      </ul>
+    `,
+  },
+];
+
+let tutorialIndex = 0;
+let tutorialOpen = false;
+
+function positionTutorialStep() {
+  const step = TUTORIAL_STEPS[tutorialIndex];
+  tutorialStepBadge.textContent = `Passo ${tutorialIndex + 1} de ${TUTORIAL_STEPS.length}`;
+  tutorialTitle.textContent = step.title;
+  tutorialBody.innerHTML = step.body;
+
+  tutorialPrevBtn.disabled = tutorialIndex === 0;
+  tutorialNextBtn.textContent =
+    tutorialIndex === TUTORIAL_STEPS.length - 1 ? "Começar a usar ✓" : "Seguinte →";
+
+  // Progress dots
+  tutorialDots.innerHTML = "";
+  TUTORIAL_STEPS.forEach((_, idx) => {
+    const dot = document.createElement("span");
+    dot.className = `tut-dot${idx === tutorialIndex ? " active" : ""}`;
+    dot.addEventListener("click", () => goToTutorialStep(idx));
+    tutorialDots.appendChild(dot);
+  });
+
+  const targetEl = step.target ? document.querySelector(step.target) : null;
+  const cardW = Math.min(430, window.innerWidth - 24);
+  const cardH = tutorialCard.offsetHeight || 280;
+
+  if (targetEl && !targetEl.classList.contains("hidden")) {
+    targetEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    const rect = targetEl.getBoundingClientRect();
+    const pad = 6;
+    const spotTop = Math.max(4, rect.top - pad);
+    const spotLeft = Math.max(4, rect.left - pad);
+    const spotW = Math.min(window.innerWidth - spotLeft - 4, rect.width + pad * 2);
+    const spotH = Math.min(window.innerHeight - spotTop - 4, rect.height + pad * 2);
+
+    tutorialSpotlight.style.top = `${spotTop}px`;
+    tutorialSpotlight.style.left = `${spotLeft}px`;
+    tutorialSpotlight.style.width = `${spotW}px`;
+    tutorialSpotlight.style.height = `${spotH}px`;
+    tutorialSpotlight.classList.remove("hidden");
+
+    // Place card cleanly next to spotlight without overlapping
+    let cardLeft;
+    let cardTop;
+    if (rect.right + cardW + 24 < window.innerWidth) {
+      cardLeft = rect.right + 18;
+      cardTop = Math.min(window.innerHeight - cardH - 16, Math.max(16, rect.top));
+    } else if (rect.left - cardW - 24 > 0) {
+      cardLeft = rect.left - cardW - 18;
+      cardTop = Math.min(window.innerHeight - cardH - 16, Math.max(16, rect.bottom + 14));
+    } else {
+      cardLeft = Math.max(12, (window.innerWidth - cardW) / 2);
+      cardTop = Math.max(16, (window.innerHeight - cardH) / 2);
+    }
+    tutorialCard.style.left = `${cardLeft}px`;
+    tutorialCard.style.top = `${cardTop}px`;
+  } else {
+    tutorialSpotlight.classList.add("hidden");
+    tutorialCard.style.left = `${Math.max(12, (window.innerWidth - cardW) / 2)}px`;
+    tutorialCard.style.top = `${Math.max(16, (window.innerHeight - cardH) / 2)}px`;
+  }
+}
+
+function goToTutorialStep(idx) {
+  tutorialIndex = Math.max(0, Math.min(TUTORIAL_STEPS.length - 1, idx));
+  const step = TUTORIAL_STEPS[tutorialIndex];
+  if (step.tab) switchMainTab(step.tab);
+  requestAnimationFrame(positionTutorialStep);
+}
+
+function startTutorial() {
+  tutorialOpen = true;
+  closeGuideModal();
+  tutorialBackdrop.classList.remove("hidden");
+  goToTutorialStep(0);
+}
+
+function closeTutorial() {
+  tutorialOpen = false;
+  tutorialBackdrop.classList.add("hidden");
+  tutorialSpotlight.classList.add("hidden");
+  switchMainTab("extract");
+}
+
+openTutorialBtn.addEventListener("click", startTutorial);
+tutorialSkipBtn.addEventListener("click", closeTutorial);
+tutorialPrevBtn.addEventListener("click", () => goToTutorialStep(tutorialIndex - 1));
+tutorialNextBtn.addEventListener("click", () => {
+  if (tutorialIndex >= TUTORIAL_STEPS.length - 1) {
+    closeTutorial();
+  } else {
+    goToTutorialStep(tutorialIndex + 1);
+  }
+});
+
+window.addEventListener("resize", () => {
+  if (tutorialOpen) positionTutorialStep();
+});
+
+window.addEventListener("keydown", (e) => {
+  if (!guideModal.classList.contains("hidden") && e.key === "Escape") {
+    closeGuideModal();
+    return;
+  }
+  if (!tutorialOpen) return;
+  if (e.key === "Escape") {
+    closeTutorial();
+  } else if (e.key === "ArrowRight") {
+    if (tutorialIndex < TUTORIAL_STEPS.length - 1) goToTutorialStep(tutorialIndex + 1);
+    else closeTutorial();
+  } else if (e.key === "ArrowLeft") {
+    if (tutorialIndex > 0) goToTutorialStep(tutorialIndex - 1);
+  }
+});
+
 // ================= INIT =================
 loadCountries();
 refreshCacheStats();
 loadHistory();
 updateStartButtonState();
+
+// Launch interactive onboarding tutorial automatically on every startup
+setTimeout(startTutorial, 250);
+

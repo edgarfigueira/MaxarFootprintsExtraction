@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Maxar Footprints Extraction — 3D GIS Studio</title>
+  <title>Maxar Footprints Extraction — 3D GIS &amp; Urban Studio</title>
   <link rel="icon" href="/favicon.ico" type="image/svg+xml" />
   <link
     rel="stylesheet"
@@ -16,15 +16,25 @@
   <div class="app-shell">
     <aside class="sidebar">
       <header class="brand">
-        <div class="brand-icon">◈</div>
-        <div>
-          <h1>Maxar Footprints</h1>
-          <p>3D WebGL GIS Studio • v3.0</p>
+        <div class="brand-left">
+          <div class="brand-icon">◈</div>
+          <div>
+            <h1>Maxar Footprints</h1>
+            <p>3D GIS &amp; Urban Studio • v3.1</p>
+          </div>
+        </div>
+        <div class="brand-actions">
+          <button id="open-guide-btn" class="btn-header" type="button" title="Abrir Guia de Referência das Opções">
+            📖 Guia
+          </button>
+          <button id="open-tutorial-btn" class="btn-header btn-header-accent" type="button" title="Iniciar Tutorial Interativo">
+            ? Tutorial
+          </button>
         </div>
       </header>
 
       <!-- Main Sidebar Navigation -->
-      <nav class="nav-tabs" role="tablist">
+      <nav id="sidebar-nav" class="nav-tabs" role="tablist">
         <button id="nav-extract" class="nav-tab active" data-tab="extract">
           Extrair
         </button>
@@ -49,7 +59,10 @@
 
         <!-- AOI Mode -->
         <section id="panel-aoi" class="panel">
-          <label for="place-search">1. Pesquisar Local (Nominatim / OSM)</label>
+          <div class="label-row">
+            <label for="place-search">1. Pesquisar Local (Nominatim / OSM)</label>
+            <button type="button" class="help-tip" data-tip="Pesquisa qualquer cidade, concelho, freguesia ou localidade no OpenStreetMap (Nominatim) e carrega automaticamente o limite administrativo (polígono) como Área de Interesse (AOI).">?</button>
+          </div>
           <div class="input-row">
             <input
               id="place-search"
@@ -63,7 +76,10 @@
           </div>
           <div id="geocode-results" class="geocode-results hidden"></div>
 
-          <label class="mt">2. Desenhar no Mapa</label>
+          <div class="label-row mt">
+            <label>2. Desenhar no Mapa</label>
+            <button type="button" class="help-tip" data-tip="Desenha diretamente sobre o mapa WebGL: Retângulo (2 cliques nos cantos opostos) ou Polígono livre (clica nos vértices e faz duplo clique ou Enter para fechar). Esc cancela.">?</button>
+          </div>
           <div class="tool-row">
             <button id="draw-rect-btn" class="btn-tool" type="button">
               ▭ Retângulo
@@ -76,7 +92,10 @@
             </button>
           </div>
 
-          <label class="mt" for="aoi-file-input">3. Ou Carregar Limite</label>
+          <div class="label-row mt">
+            <label for="aoi-file-input">3. Ou Carregar Limite</label>
+            <button type="button" class="help-tip" data-tip="Importa um limite geográfico do teu computador (.geojson, .gpkg, .kml ou Shapefile comprimido em .zip). A projeção é convertida automaticamente para EPSG:4326.">?</button>
+          </div>
           <label class="file-drop" for="aoi-file-input">
             <span id="aoi-file-label">Selecionar .geojson, .gpkg, .kml ou .zip</span>
             <input
@@ -91,7 +110,10 @@
             <span id="aoi-summary-text">AOI ativa</span>
           </div>
 
-          <label for="clip-mode" class="mt">Modo de Recorte Espacial</label>
+          <div class="label-row mt">
+            <label for="clip-mode">Modo de Recorte Espacial</label>
+            <button type="button" class="help-tip" data-tip="• Clip: recorta exatamente a geometria dos edifícios na fronteira da AOI (recomendado para índices de ocupação rigorosos).&#10;• Intersects: mantém edifícios inteiros que toquem a AOI.&#10;• Centroid: inclui apenas edifícios cujo centro geométrico esteja dentro da AOI.">?</button>
+          </div>
           <select id="clip-mode">
             <option value="clip" selected>Recorte exato pelo polígono (Clip)</option>
             <option value="intersects">Edifícios inteiros que tocam a AOI</option>
@@ -101,7 +123,10 @@
 
         <!-- Country Mode -->
         <section id="panel-country" class="panel hidden">
-          <label for="country-search">País / Região</label>
+          <div class="label-row">
+            <label for="country-search">País / Região</label>
+            <button type="button" class="help-tip" data-tip="Extrai diretamente do índice global da Microsoft. Para países inteiros o volume pode exceder centenas de MB; usa o Limite de Tiles ou o modo AOI para extrações rápidas.">?</button>
+          </div>
           <input
             id="country-search"
             type="text"
@@ -111,7 +136,10 @@
           <select id="country-select" size="5"></select>
           <div id="country-info" class="hint">A carregar regiões disponíveis...</div>
 
-          <label for="max-tiles" class="mt">Limite de Tiles (opcional)</label>
+          <div class="label-row mt">
+            <label for="max-tiles">Limite de Tiles (opcional)</label>
+            <button type="button" class="help-tip" data-tip="Limita o número máximo de tiles QuadKey a descarregar (útil para testes rápidos). Deixa vazio para extrair o país inteiro.">?</button>
+          </div>
           <input
             id="max-tiles"
             type="number"
@@ -124,7 +152,10 @@
         <!-- QuadKey Grid & Estimate -->
         <section id="quadkey-panel" class="panel hidden">
           <div class="panel-row-between">
-            <label>Grelha QuadKey</label>
+            <div class="label-row">
+              <label>Grelha QuadKey</label>
+              <button type="button" class="help-tip" data-tip="O dataset da Microsoft está particionado em quadrículas Bing Maps (QuadKeys). Verde = tile já em cache local (download instantâneo); Azul = tile remoto a descarregar.">?</button>
+            </div>
             <label class="checkbox-inline">
               <input id="toggle-quadkeys" type="checkbox" checked />
               <span>Mostrar no mapa</span>
@@ -136,8 +167,11 @@
         </section>
 
         <!-- Pre-extraction Attribute Filters -->
-        <details class="panel collapsible">
-          <summary>Filtros de Atributos (Área, Confiança, Altura)</summary>
+        <details id="panel-filters" class="panel collapsible">
+          <summary>
+            <span>Filtros de Atributos (Área, Confiança, Altura)</span>
+            <button type="button" class="help-tip" data-tip="Filtra edifícios antes da exportação. Ex: Área Mín. 15 m² ajuda a eliminar falsos positivos (contentores, veículos, rochas). Podes sempre ajustar estes filtros depois da extração na aba Análise sem voltar a descarregar!">?</button>
+          </summary>
           <div class="collapsible-body">
             <div class="grid-2">
               <div>
@@ -152,7 +186,10 @@
 
             <div class="mt">
               <div class="panel-row-between">
-                <label for="f-min-conf">Confiança Mínima</label>
+                <div class="label-row">
+                  <label for="f-min-conf">Confiança Mínima</label>
+                  <button type="button" class="help-tip" data-tip="Probabilidade média (0–100%) atribuída pela rede neuronal de deteção da Microsoft. Registos antigos sem score têm valor -1.">?</button>
+                </div>
                 <span id="f-min-conf-val" class="hint-strong">0%</span>
               </div>
               <input id="f-min-conf" type="range" min="0" max="100" value="0" />
@@ -181,10 +218,13 @@
         </details>
 
         <!-- Export, CRS & Processing Options -->
-        <section class="panel">
+        <section id="panel-export" class="panel">
           <div class="grid-2">
             <div>
-              <label for="format-select">Formato</label>
+              <div class="label-row">
+                <label for="format-select">Formato</label>
+                <button type="button" class="help-tip" data-tip="• GeoPackage (.gpkg): padrão QGIS sem limites de tamanho.&#10;• GeoParquet (.parquet): ultracompacto para análise/DuckDB.&#10;• Shapefile (.zip): compatibilidade ArcGIS/legado.&#10;• GeoJSON (.geojson): web/APIs.&#10;• KML (.kml): Google Earth (WGS84).&#10;• CSV+WKT (.csv): Excel/Power BI.">?</button>
+              </div>
               <select id="format-select">
                 <option value="gpkg" selected>GeoPackage (.gpkg)</option>
                 <option value="geojson">GeoJSON (.geojson)</option>
@@ -195,7 +235,10 @@
               </select>
             </div>
             <div>
-              <label for="crs-select">Sistema CRS</label>
+              <div class="label-row">
+                <label for="crs-select">Sistema CRS</label>
+                <button type="button" class="help-tip" data-tip="• EPSG:4326: WGS84 geográfico (lat/lon).&#10;• EPSG:3763: ETRS89 / PT-TM06 (oficial para Portugal Continental).&#10;• UTM Automático: deteta a zona UTM métrica exata da área.&#10;• EPSG:3857: Web Mercator.">?</button>
+              </div>
               <select id="crs-select">
                 <option value="EPSG:4326" selected>EPSG:4326 (WGS84)</option>
                 <option value="EPSG:3763">EPSG:3763 (PT-TM06)</option>
@@ -205,20 +248,30 @@
             </div>
           </div>
 
-          <label class="checkbox-inline mt">
-            <input id="opt-add-metrics" type="checkbox" checked />
-            <span>Adicionar colunas <code>area_m2</code>, <code>perimeter_m</code>, centroides</span>
-          </label>
-          <label class="checkbox-inline">
-            <input id="opt-clean-geom" type="checkbox" checked />
-            <span>Limpeza geométrica (<code>make_valid</code> &amp; duplicados)</span>
-          </label>
+          <div class="label-row mt">
+            <label class="checkbox-inline">
+              <input id="opt-add-metrics" type="checkbox" checked />
+              <span>Adicionar <code>area_m2</code>, <code>perimeter_m</code>, centroides</span>
+            </label>
+            <button type="button" class="help-tip" data-tip="Calcula automaticamente área (m²) e perímetro (m) na projeção UTM métrica local e adiciona coordenadas de centroide WGS84 ao ficheiro exportado.">?</button>
+          </div>
+
+          <div class="label-row">
+            <label class="checkbox-inline">
+              <input id="opt-clean-geom" type="checkbox" checked />
+              <span>Limpeza geométrica (<code>make_valid</code> &amp; dedup)</span>
+            </label>
+            <button type="button" class="help-tip" data-tip="Corrige polígonos auto-intersetados com shapely.make_valid, descarta artefactos não poligonais e remove geometrias duplicadas exatas.">?</button>
+          </div>
 
           <div class="cache-row mt">
-            <label class="checkbox-inline">
-              <input id="use-cache" type="checkbox" checked />
-              <span>Cache local de tiles</span>
-            </label>
+            <div class="label-row">
+              <label class="checkbox-inline">
+                <input id="use-cache" type="checkbox" checked />
+                <span>Cache local de tiles</span>
+              </label>
+              <button type="button" class="help-tip" data-tip="Guarda os ficheiros .csv.gz descarregados em cache/tiles/ para reutilização instantânea em novas extrações na mesma região.">?</button>
+            </div>
             <button id="clear-cache-btn" class="btn-link" type="button">
               Limpar cache
             </button>
@@ -265,7 +318,7 @@
         <div id="analysis-empty" class="panel empty-state">
           <p>Nenhuma extração selecionada.</p>
           <span class="hint">
-            Executa uma extração ou abre uma entrada no separador <b>Histórico</b> para ver estatísticas métricas, 3D, histogramas, filtros e comparação com OpenStreetMap.
+            Executa uma extração ou abre uma entrada no separador <b>Histórico</b> para ver estatísticas métricas, densidade urbanística preliminar, 3D, histogramas e comparação OSM.
           </span>
         </div>
 
@@ -313,15 +366,117 @@
             </div>
           </section>
 
+          <!-- Preliminary Urban Density & Morphology Analysis -->
+          <section id="panel-urban" class="panel">
+            <div class="panel-row-between">
+              <div class="label-row">
+                <label>Densidade Urbanística Preliminar</label>
+                <button type="button" class="help-tip" data-tip="Estima indicadores urbanísticos (alinhados com PDM/RJIGT): Índice de Ocupação (Io), Índice de Utilização/FAR (Iu), Área Bruta de Construção (ABC), volume, perfil morfológico e grelha espacial métrica em UTM.">?</button>
+              </div>
+              <span class="badge">PDM / UTM</span>
+            </div>
+
+            <div class="grid-3 mt">
+              <div>
+                <div class="label-row">
+                  <label for="urb-floor-h">Pé-dir. (m)</label>
+                  <button type="button" class="help-tip" data-tip="Altura média assumida por piso (normalmente 3.0 m em habitação/serviços) para estimar o número de pisos a partir da altura de satélite.">?</button>
+                </div>
+                <input id="urb-floor-h" type="number" min="2" max="6" step="0.1" value="3.0" />
+              </div>
+              <div>
+                <div class="label-row">
+                  <label for="urb-def-floors">Pisos om.</label>
+                  <button type="button" class="help-tip" data-tip="Número de pisos assumido por omissão nos edifícios em que o dataset não tem altura estimada (height = -1).">?</button>
+                </div>
+                <input id="urb-def-floors" type="number" min="1" max="15" step="1" value="1" />
+              </div>
+              <div>
+                <div class="label-row">
+                  <label for="urb-cell-size">Grelha</label>
+                  <button type="button" class="help-tip" data-tip="Resolução espacial das células métricas em UTM. 100×100 m equivale exatamente a 1 hectare (1 ha). Áreas muito grandes ajustam automaticamente para manter fluidez.">?</button>
+                </div>
+                <select id="urb-cell-size">
+                  <option value="100" selected>100m (1 ha)</option>
+                  <option value="250">250m (6.25 ha)</option>
+                  <option value="500">500m (25 ha)</option>
+                </select>
+              </div>
+            </div>
+
+            <button id="urban-run-btn" class="btn-primary mt" type="button">
+              Calcular Densidade Urbanística
+            </button>
+            <div id="urban-status-msg" class="hint"></div>
+
+            <div id="urban-results-box" class="hidden urban-results">
+              <div id="urban-fabric-box" class="fabric-banner">
+                <div class="panel-row-between">
+                  <strong id="urban-fabric-class">—</strong>
+                  <span id="urban-area-badge" class="badge">—</span>
+                </div>
+                <div id="urban-fabric-desc" class="hint"></div>
+              </div>
+
+              <div id="urban-reliability" class="reliability-note"></div>
+
+              <div class="kpi-grid">
+                <div class="kpi-card">
+                  <span class="kpi-label">Índice Ocupação (Io)</span>
+                  <strong id="urb-io">—</strong>
+                  <span id="urb-io-dec" class="kpi-sub"></span>
+                </div>
+                <div class="kpi-card">
+                  <span class="kpi-label">Índice Utiliz. (Iu / FAR)</span>
+                  <strong id="urb-iu">—</strong>
+                  <span id="urb-floors" class="kpi-sub"></span>
+                </div>
+                <div class="kpi-card">
+                  <span class="kpi-label">ABC Estimada</span>
+                  <strong id="urb-abc">—</strong>
+                  <span id="urb-fp-sub" class="kpi-sub"></span>
+                </div>
+                <div class="kpi-card">
+                  <span class="kpi-label">Densidade Edificada</span>
+                  <strong id="urb-b-ha">—</strong>
+                  <span id="urb-vol-ha" class="kpi-sub"></span>
+                </div>
+              </div>
+
+              <label class="mt">Perfil Morfológico (por implantação)</label>
+              <div id="urban-morph-bar" class="morph-bar"></div>
+              <div id="urban-morph-legend" class="morph-legend"></div>
+
+              <div class="grid-2 mt" style="align-items:center;">
+                <label class="checkbox-inline">
+                  <input id="toggle-urban-grid" type="checkbox" checked />
+                  <span>Grelha no mapa</span>
+                </label>
+                <select id="urban-grid-metric">
+                  <option value="iu_far" selected>Cor: Iu (FAR)</option>
+                  <option value="io_pct">Cor: Io (%)</option>
+                  <option value="buildings_per_ha">Cor: Edifícios/ha</option>
+                  <option value="volume_per_ha">Cor: Volume/ha</option>
+                </select>
+              </div>
+
+              <div class="export-mini-row mt">
+                <a id="urb-dl-gpkg" href="#" download>Grelha .GPKG</a>
+                <a id="urb-dl-geojson" href="#" download>.GeoJSON</a>
+                <a id="urb-dl-csv" href="#" download>Resumo .CSV</a>
+              </div>
+            </div>
+          </section>
+
           <!-- OpenStreetMap Gap Analysis -->
           <section class="panel">
             <div class="panel-row-between">
-              <label>Comparação com OpenStreetMap</label>
+              <div class="label-row">
+                <label>Comparação com OpenStreetMap</label>
+                <button type="button" class="help-tip" data-tip="Consulta a Overpass API para os edifícios existentes no OpenStreetMap na mesma área e cruza espacialmente com os footprints Maxar, destacando a vermelho os edifícios ainda não mapeados no OSM. Recomendado para áreas até ~15 km.">?</button>
+              </div>
               <span class="badge">Gap Analysis</span>
             </div>
-            <p class="hint">
-              Deteta edifícios presentes no dataset Maxar/Microsoft que ainda não estão mapeados no OpenStreetMap (via Overpass API).
-            </p>
             <button id="osm-compare-btn" class="btn-secondary mt" type="button">
               Comparar com OSM (Overpass)
             </button>
@@ -361,7 +516,10 @@
 
           <!-- Post-Extraction Filters & Instant Re-export -->
           <section class="panel">
-            <label>Refinar Filtros &amp; Re-exportar (sem descarregar)</label>
+            <div class="label-row">
+              <label>Refinar Filtros &amp; Re-exportar</label>
+              <button type="button" class="help-tip" data-tip="Aplica novos filtros, formato ou CRS diretamente sobre o ficheiro master.parquet local desta extração — instantâneo e sem voltar a descarregar tiles da Microsoft.">?</button>
+            </div>
 
             <div class="grid-2">
               <div>
@@ -446,7 +604,10 @@
       <!-- ================= TAB 3: HISTORY ================= -->
       <div id="view-history" class="tab-view hidden">
         <div class="panel-row-between">
-          <label>Extrações Guardadas (SQLite)</label>
+          <div class="label-row">
+            <label>Extrações Guardadas (SQLite)</label>
+            <button type="button" class="help-tip" data-tip="Todas as extrações ficam registadas em outputs/history.db e mantêm-se mesmo após reiniciar o servidor. Podes reabrir no mapa, analisar densidade, re-exportar ou apagar.">?</button>
+          </div>
           <button id="refresh-history-btn" class="btn-link" type="button">
             Atualizar
           </button>
@@ -477,18 +638,18 @@
       </div>
 
       <!-- Top-Right Map Toolbar -->
-      <div class="map-overlay-top">
+      <div id="map-toolbar" class="map-overlay-top">
         <div class="toolbar-group">
-          <button id="btn-toggle-3d" class="btn-chip" type="button" title="Alternar extrusão 3D por altura">
+          <button id="btn-toggle-3d" class="btn-chip" type="button" data-tip="Alterna entre vista 2D plana e extrusão 3D com base na altura estimada dos edifícios.">
             3D
           </button>
-          <button id="btn-toggle-swipe" class="btn-chip" type="button" title="Cortina comparativa Satélite vs Footprints">
+          <button id="btn-toggle-swipe" class="btn-chip" type="button" data-tip="Ativa uma cortina deslizante: Satélite puro à esquerda vs Footprints 2D/3D à direita.">
             Cortina
           </button>
-          <button id="btn-measure-dist" class="btn-chip" type="button" title="Medir distância no mapa">
+          <button id="btn-measure-dist" class="btn-chip" type="button" data-tip="Mede distâncias geodésicas reais (m / km) clicando em pontos no mapa.">
             📏 Dist.
           </button>
-          <button id="btn-measure-area" class="btn-chip" type="button" title="Medir área no mapa">
+          <button id="btn-measure-area" class="btn-chip" type="button" data-tip="Mede áreas geodésicas reais (m² / ha / km²) desenhando um polígono no mapa.">
             📐 Área
           </button>
         </div>
@@ -518,6 +679,81 @@
         <div class="legend-item"><span class="swatch swatch-bldg"></span> Edifícios</div>
       </div>
     </main>
+  </div>
+
+  <!-- ================= FLOATING TOOLTIP ================= -->
+  <div id="floating-tooltip" class="floating-tooltip hidden" role="tooltip"></div>
+
+  <!-- ================= INTERACTIVE STARTUP TUTORIAL ================= -->
+  <div id="tutorial-backdrop" class="tutorial-backdrop hidden">
+    <div id="tutorial-spotlight" class="tutorial-spotlight hidden"></div>
+    <div id="tutorial-card" class="tutorial-card" role="dialog" aria-modal="true">
+      <div class="tutorial-top">
+        <span id="tutorial-step-badge" class="badge">Passo 1 de 6</span>
+        <button id="tutorial-skip-btn" class="btn-link" type="button">Saltar tutorial</button>
+      </div>
+      <h2 id="tutorial-title">Bem-vindo ao Maxar Footprints Studio</h2>
+      <div id="tutorial-body" class="tutorial-body"></div>
+      <div class="tutorial-footer">
+        <div id="tutorial-dots" class="tutorial-dots"></div>
+        <div class="tutorial-nav">
+          <button id="tutorial-prev-btn" class="btn-secondary" type="button">Anterior</button>
+          <button id="tutorial-next-btn" class="btn-primary" type="button">Seguinte →</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= REFERENCE GUIDE MODAL ================= -->
+  <div id="guide-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="panel-row-between modal-header">
+        <h2>📖 Guia de Referência das Opções &amp; Fórmulas</h2>
+        <button id="close-guide-btn" class="btn-secondary" type="button">✕ Fechar</button>
+      </div>
+      <div class="modal-body">
+        <section>
+          <h3>1. Seleção de Área (AOI) &amp; Recorte Espacial</h3>
+          <ul>
+            <li><b>Pesquisar Local (Nominatim):</b> obtém automaticamente o limite administrativo oficial (freguesia, concelho, cidade) a partir do OpenStreetMap.</li>
+            <li><b>Desenho no Mapa:</b> cria um <i>Retângulo</i> (2 cliques) ou <i>Polígono</i> (clica vértices + duplo clique/Enter).</li>
+            <li><b>Upload de Limite:</b> aceita <code>.geojson</code>, <code>.gpkg</code>, <code>.kml</code> e <code>.zip</code> (Shapefile), reprojetando automaticamente para WGS84.</li>
+            <li><b>Clip vs Intersects vs Centroid:</b> <i>Clip</i> recorta exatamente na fronteira (ideal para cálculos de área/densidade); <i>Intersects</i> mantém edifícios inteiros que toquem o limite; <i>Centroid</i> mantém apenas edifícios com centro geométrico dentro da AOI.</li>
+          </ul>
+        </section>
+
+        <section>
+          <h3>2. Filtros, Limpeza &amp; Formatos GIS</h3>
+          <ul>
+            <li><b>Filtros de Atributos:</b> elimina ruído (ex: área &lt; 15 m²), filtra por confiança da rede neuronal ou altura estimada. Podes refinar estes filtros depois da extração na aba <b>Análise</b> sem voltar a descarregar.</li>
+            <li><b>Sistemas de Coordenadas (CRS):</b> <code>EPSG:4326</code> (WGS84), <code>EPSG:3763</code> (ETRS89 / PT-TM06 para Portugal Continental), <code>UTM Automático</code> (zona métrica local) e <code>EPSG:3857</code> (Web Mercator).</li>
+            <li><b>Formatos:</b> <code>.gpkg</code> (recomendado para QGIS), <code>.parquet</code> (GeoParquet rápido/compacto), <code>.shp.zip</code> (Shapefile), <code>.geojson</code>, <code>.kml</code> (Google Earth) e <code>.csv</code> (com geometria WKT).</li>
+          </ul>
+        </section>
+
+        <section>
+          <h3>3. Análise de Densidade Urbanística Preliminar</h3>
+          <ul>
+            <li><b>Índice de Ocupação (I<sub>o</sub>):</b> <code>Área Implantação Total / Área da AOI</code> (em % e decimal).</li>
+            <li><b>Pisos Estimados:</b> <code>max(1, round(altura / pé-direito))</code>. Nos edifícios sem altura por satélite (<code>height = -1</code>), aplica-se o valor configurado em <i>Pisos p/ omissão</i>.</li>
+            <li><b>Área Bruta de Construção (ABC):</b> <code>∑ (Área Edifício × Pisos Estimados)</code>.</li>
+            <li><b>Índice de Utilização (I<sub>u</sub> / FAR):</b> <code>ABC Total / Área da AOI</code>.</li>
+            <li><b>Classificação Preliminar:</b> <i>Rural/Disperso</i> (I<sub>o</sub>&lt;5%, I<sub>u</sub>&lt;0.10), <i>Baixa</i> (I<sub>o</sub>&lt;15%, I<sub>u</sub>&lt;0.35), <i>Média</i> (I<sub>o</sub>&lt;35%, I<sub>u</sub>&lt;1.0) e <i>Alta/Consolidado</i> (restantes).</li>
+            <li><b>Grelha Espacial UTM:</b> agrega todos os indicadores em células métricas (100×100 m = 1 ha, 250 m ou 500 m) exportáveis em <code>.gpkg</code>, <code>.geojson</code> e <code>.csv</code>.</li>
+          </ul>
+          <p class="hint mt"><i>Nota de rigor:</i> Trata-se de uma estimativa preliminar baseada em deteção por satélite; não substitui levantamentos topográficos, cadastro predial ou regulamentos municipais (PDM).</p>
+        </section>
+
+        <section>
+          <h3>4. Mapa 3D WebGL, Cortina &amp; OpenStreetMap Gap</h3>
+          <ul>
+            <li><b>3D:</b> extrude os edifícios pela altura estimada (arrasta com botão direito ou Ctrl+arrastar para rodar/inclinar a câmara).</li>
+            <li><b>Cortina:</b> compara imagem de satélite pura à esquerda com os footprints 2D/3D à direita.</li>
+            <li><b>OSM Gap Analysis:</b> consulta a Overpass API para identificar a vermelho edifícios detetados por satélite ainda não mapeados no OpenStreetMap, permitindo descarregar <code>missing_in_osm.geojson</code>.</li>
+          </ul>
+        </section>
+      </div>
+    </div>
   </div>
 
   <script
